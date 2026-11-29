@@ -64,8 +64,10 @@ hf download pfnet/plamo-3-translate-8b-GGUF plamo-3-translate-8b-Q4_K_M.gguf --l
 router モードで起動する（ファイル名から拡張子を除いたものがモデル名になる）。
 
 ```sh
-llama-server --models-dir ~/.local/share/models/plamo --host 127.0.0.1 --port 8080 --parallel 4
+llama-server --models-dir ~/.local/share/models/plamo --host 127.0.0.1 --port 8080 --parallel 4 --sleep-idle-seconds 600
 ```
+
+`--sleep-idle-seconds 600` は、600 秒（10 分）翻訳しない状態が続くとモデルを読み込んだプロセスをスリープさせ、メモリを減らす（0.8B で約 1.8GB → 約 0.7GB）。スリープ中に翻訳すると自動で起き、最初の段落だけモデルを読み込み直す分遅れる。常に起きたままにするならこのオプションを外す。
 
 設定画面で「ローカル LLM」を選ぶと、拡張は既定で `http://127.0.0.1:8080` に接続し、`/v1/models` の先頭のモデルを使う（設定画面で変えられる）。
 
