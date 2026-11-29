@@ -1,9 +1,11 @@
 // Work Items 2 and 4: drive translation mode on a real page through the toolbar action and check the DOM.
 // Usage: node scripts/verify-translate.ts <translate|bilingual|unreachable> <evidenceDir> [pageUrl] [--server=<url>]
-//        [--builtin] [--profile=<dir>] [--net-log=<file>]
+//        [--builtin [--device=<cpu|webgpu>]] [--profile=<dir>] [--net-log=<file>]
 //   --server: the local LLM engine with this llama-server URL is saved on the options page first; without it the
 //   saved engine is used.
 //   --builtin: the built-in engine is saved on the options page first (its model must be in the profile already).
+//   --device: with --builtin, this 「計算に使う装置」 is saved too, and the offscreen document's console (wllama's
+//   load log) must show the model loaded on it (writes <mode>-offscreen-console.json).
 //   --profile: a Chrome profile to reuse (kept), e.g. one with the downloaded model; otherwise a temporary one.
 //   --net-log: Chrome writes its net log there (scripts/verify-builtin.ts reads the extension's requests from it).
 //   translate:   replace display (the default); llama-server must be listening on that URL.
@@ -21,7 +23,12 @@ import {
   sleep,
 } from "./cdp.ts";
 import { bubbleSide } from "../src/bubble.ts";
-import { applyOptions } from "./extension.ts";
+import {
+  type ConsoleEntry,
+  applyOptions,
+  modelLoads,
+  recordOffscreenConsole,
+} from "./extension.ts";
 
 const REFERENCE_PAGE =
   "https://huggingface.co/blog/ibm-research/an-indic-voice-agent-with-cuga";
@@ -32,12 +39,15 @@ const serverUrl = option("server");
 const builtin = args.includes("--builtin");
 const profile = option("profile");
 const netLog = option("net-log");
+const device = option("device");
 const [mode, evidenceDir, pageUrl = REFERENCE_PAGE] = args.filter(
   (a) => !a.startsWith("--"),
 );
 if (
   (mode !== "translate" && mode !== "bilingual" && mode !== "unreachable") ||
-  !evidenceDir
+  !evidenceDir ||
+  (device !== undefined &&
+    (!builtin || (device !== "cpu" && device !== "webgpu")))
 ) {
   console.error(
     "usage: node scripts/verify-translate.ts <translate|bilingual|unreachable> <evidenceDir> [pageUrl] [--server=<url>]",
@@ -233,10 +243,12 @@ const record: Record<string, unknown> = {
   pageUrl,
   serverUrl: serverUrl ?? "default",
   engine: builtin ? "builtin" : serverUrl ? "llama" : "saved",
+  device: device ?? "saved",
   extensionPath,
   startedAt: new Date().toISOString(),
 };
 const checks: Record<string, boolean> = {};
+const offscreenConsole: ConsoleEntry[] = [];
 try {
   const { cdp } = chrome;
   record.chrome = (await cdp.send("Browser.getVersion")).product;
@@ -245,6 +257,7 @@ try {
     extensionPath,
   );
   record.extensionId = extensionId;
+  recordOffscreenConsole(cdp, extensionId, offscreenConsole);
   if (serverUrl) {
     const options = await applyOptions(cdp, extensionId, sw, {
       url: serverUrl,
@@ -261,12 +274,15 @@ try {
     const options = await applyOptions(cdp, extensionId, sw, {
       screenshot: join(evidenceDir, `${mode}-options.png`),
       display: mode === "bilingual" ? "bilingual" : "replace",
+      device:
+        device === "webgpu" ? "webgpu" : device === "cpu" ? "cpu" : undefined,
     });
     record.options = options;
     checks.optionsSaved =
       options.stored.engine === "builtin" &&
       options.stored.display ===
-        (mode === "bilingual" ? "bilingual" : "replace");
+        (mode === "bilingual" ? "bilingual" : "replace") &&
+      (device === undefined || options.stored.device === device);
   } else if (mode === "bilingual") {
     const options = await applyOptions(cdp, extensionId, sw, {
       url: "http://127.0.0.1:8080",
@@ -545,6 +561,16 @@ try {
       record.offMarkers === 0;
     checks.offBadgeCleared = record.offBadge === "";
   }
+  if (device !== undefined) {
+    // One load in this Chrome, on the saved device: WebGPU's load has a "WebGPU model buffer size" line, the CPU's
+    // none.
+    const loads = modelLoads(offscreenConsole);
+    record.modelLoads = loads;
+    checks.deviceLoaded =
+      loads.length === 1 &&
+      loads[0].length > 0 &&
+      loads[0].includes("WebGPU") === (device === "webgpu");
+  }
 } catch (e) {
   record.error = String(e instanceof Error ? e.stack || e : e);
 } finally {
@@ -555,6 +581,11 @@ try {
     Object.values(checks).every(Boolean);
   record.finishedAt = new Date().toISOString();
   await chrome.close();
+  if (device !== undefined)
+    writeFileSync(
+      join(evidenceDir, `${mode}-offscreen-console.json`),
+      `${JSON.stringify(offscreenConsole, null, 2)}\n`,
+    );
   writeFileSync(
     join(evidenceDir, `${mode}.json`),
     `${JSON.stringify(record, null, 2)}\n`,

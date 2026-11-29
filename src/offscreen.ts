@@ -1,15 +1,25 @@
-// Offscreen document: runs the built-in engine (wllama, CPU) and completes the prompts the service worker sends.
+// Offscreen document: runs the built-in engine (wllama, on the CPU or WebGPU) and completes the prompts the service worker sends.
 import { Wllama } from "@wllama/wllama";
 import type { BuiltinRequest, BuiltinResponse } from "./background.ts";
-import { BUILTIN_MODEL_URL } from "./settings.ts";
+import { BUILTIN_MODEL_URL, type Settings } from "./settings.ts";
 import { PLAMO_STOP } from "./text.ts";
 
 class NoModelError extends Error {}
 
-// Loaded by the first request; concurrent requests wait for the same load. A failed load is tried again next time.
-let loading: Promise<Wllama> | undefined;
+// The model loaded for one device. A request for another device loads it again; the old instance is exited once
+// the completions running on it have finished.
+interface Engine {
+  device: Settings["device"];
+  wllama: Promise<Wllama>;
+  running: number;
+  retired: boolean;
+}
 
-async function load(): Promise<Wllama> {
+// Loaded by the first request; concurrent requests for the same device wait for the same load. A failed load is
+// tried again next time.
+let current: Engine | undefined;
+
+async function load(device: Settings["device"]): Promise<Wllama> {
   const wllama = new Wllama({ default: chrome.runtime.getURL("wllama.wasm") });
   // Only a complete download counts: getModels() leaves out invalid (interrupted) models.
   const model = (await wllama.modelManager.getModels()).find(
@@ -17,7 +27,11 @@ async function load(): Promise<Wllama> {
   );
   if (!model) throw new NoModelError("the model is not downloaded");
   try {
-    await wllama.loadModel(model, { n_ctx: 4096, n_gpu_layers: 0 });
+    // Without n_gpu_layers wllama uses WebGPU when the browser has it, and the CPU otherwise.
+    await wllama.loadModel(model, {
+      n_ctx: 4096,
+      ...(device === "cpu" ? { n_gpu_layers: 0 } : {}),
+    });
   } catch (e) {
     await wllama.exit().catch(() => {});
     throw e;
@@ -25,17 +39,39 @@ async function load(): Promise<Wllama> {
   return wllama;
 }
 
+function exitEngine(engine: Engine): void {
+  engine.wllama.then((w) => w.exit()).catch(() => {});
+}
+
+// Later requests load the model again; the instance is exited when nothing runs on it any more.
+function retire(engine: Engine): void {
+  if (engine.retired) return;
+  engine.retired = true;
+  if (current === engine) current = undefined;
+  if (engine.running === 0) exitEngine(engine);
+}
+
+function engineFor(device: Settings["device"]): Engine {
+  if (current?.device === device) return current;
+  if (current) retire(current);
+  const engine: Engine = {
+    device,
+    wllama: load(device),
+    running: 0,
+    retired: false,
+  };
+  engine.wllama.catch(() => {
+    if (current === engine) current = undefined;
+  });
+  current = engine;
+  return engine;
+}
+
 async function complete(req: BuiltinRequest): Promise<BuiltinResponse> {
-  let used: Promise<Wllama> | undefined;
+  const engine = engineFor(req.device);
+  engine.running++;
   try {
-    if (!loading) {
-      loading = load();
-      loading.catch(() => {
-        loading = undefined;
-      });
-    }
-    used = loading;
-    const wllama = await used;
+    const wllama = await engine.wllama;
     const res = await wllama.createCompletion({
       prompt: req.prompt,
       max_tokens: 600,
@@ -46,15 +82,15 @@ async function complete(req: BuiltinRequest): Promise<BuiltinResponse> {
     return { ok: true, text: choice.text, finishReason: choice.finish_reason };
   } catch (e) {
     // A failed completion may leave wllama broken: the next request loads the model again.
-    if (!(e instanceof NoModelError) && used) {
-      if (loading === used) loading = undefined;
-      used.then((w) => w.exit()).catch(() => {});
-    }
+    if (!(e instanceof NoModelError)) retire(engine);
     return {
       ok: false,
       noModel: e instanceof NoModelError,
       message: e instanceof Error ? e.message : String(e),
     };
+  } finally {
+    engine.running--;
+    if (engine.retired && engine.running === 0) exitEngine(engine);
   }
 }
 

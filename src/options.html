@@ -108,6 +108,12 @@
         </div>
       </div>
 
+      <fieldset class="row" data-engine="builtin">
+        <legend>計算に使う装置</legend>
+        <label><input type="radio" name="device" value="cpu" /> CPU（既定）</label>
+        <label><input type="radio" name="device" value="webgpu" /> WebGPU（使えないときは CPU で動く）</label>
+      </fieldset>
+
       <div class="row" data-engine="llama">
         <label for="url">llama-server の URL</label>
         <input id="url" type="url" required />

@@ -1,6 +1,6 @@
 // Service worker: toggles translation mode per tab and sends every translation, to the built-in engine (the offscreen
 // document) or to the local llama-server.
-import { loadSettings } from "./settings.ts";
+import { type Settings, loadSettings } from "./settings.ts";
 import {
   type HistoryPair,
   PLAMO_STOP,
@@ -47,6 +47,7 @@ export type BuiltinRequest = {
   type: "builtin";
   prompt: string;
   temperature: number;
+  device: Settings["device"];
 };
 export type BuiltinResponse =
   | { ok: true; text: string; finishReason: string | null }
@@ -142,10 +143,16 @@ let openingOptions: Promise<void> | undefined;
 async function completeBuiltin(
   prompt: string,
   temperature: number,
+  device: Settings["device"],
 ): Promise<TranslateResponse> {
   try {
     await openOffscreen();
-    const req: BuiltinRequest = { type: "builtin", prompt, temperature };
+    const req: BuiltinRequest = {
+      type: "builtin",
+      prompt,
+      temperature,
+      device,
+    };
     const res: BuiltinResponse = await chrome.runtime.sendMessage(req);
     if (res.ok)
       return res.finishReason === "length"
@@ -175,7 +182,7 @@ async function translate(req: TranslateRequest): Promise<TranslateResponse> {
   // A retry at temperature 0 would return the same text, so the retry samples a little.
   const temperature = req.retry ? 0.3 : 0;
   if (settings.engine === "builtin")
-    return completeBuiltin(prompt, temperature);
+    return completeBuiltin(prompt, temperature, settings.device);
   try {
     const model = settings.model || (await firstModel(settings.url));
     const text = await complete(settings.url, model, prompt, temperature);

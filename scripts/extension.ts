@@ -12,6 +12,8 @@ export interface OptionsInput {
   model?: string;
   mode?: "parallel" | "serial";
   display?: "replace" | "bilingual";
+  // The built-in engine's 「計算に使う装置」.
+  device?: "cpu" | "webgpu";
   glossary?: string;
 }
 
@@ -94,6 +96,8 @@ export async function applyOptions(
         document.querySelector('input[name="mode"][value="' + input.mode + '"]').click();
       if (input.display !== undefined)
         document.querySelector('input[name="display"][value="' + input.display + '"]').click();
+      if (input.device !== undefined)
+        document.querySelector('input[name="device"][value="' + input.device + '"]').click();
       if (input.glossary !== undefined) document.getElementById("glossary").value = input.glossary;
       document.getElementById("save-status").textContent = "";
       document.querySelector('button[type="submit"]').click();
@@ -122,7 +126,12 @@ export interface WorkerRequest {
   wallTime?: number;
   finished?: number;
   failed?: string;
-  body?: { model?: string; prompt?: string; temperature?: number };
+  body?: {
+    model?: string;
+    prompt?: string;
+    temperature?: number;
+    device?: string;
+  };
   responseText?: string;
   finishReason?: string;
 }
@@ -204,6 +213,7 @@ export async function recordBuiltinRequests(
           model: "builtin",
           prompt: e.prompt,
           temperature: e.temperature,
+          device: e.device,
         },
       };
       byId.set(e.id, r);
@@ -235,7 +245,7 @@ export async function recordBuiltinRequests(
         if (msg?.type !== "builtin") return send(msg, ...rest);
         const id = crypto.randomUUID();
         report({ id, phase: "sent", started: performance.now() / 1000, wallTime: Date.now() / 1000,
-          prompt: msg.prompt, temperature: msg.temperature });
+          prompt: msg.prompt, temperature: msg.temperature, device: msg.device });
         return send(msg, ...rest).then(
           (res) => (report({ id, phase: "done", finished: performance.now() / 1000, res }), res),
           (err) => {
@@ -246,6 +256,82 @@ export async function recordBuiltinRequests(
       };
     })()`,
   );
+}
+
+export interface ConsoleEntry {
+  // Wall clock in ms.
+  time: number;
+  type: string;
+  text: string;
+}
+
+// Records the console of every offscreen document of the extension into entries (wllama's load log is there, e.g.
+// "load_tensors: ... WebGPU model buffer size"). Needs Target.setDiscoverTargets (loadExtensionAndAttachWorker sets
+// it). The document opens with the first translation; Runtime.enable after the attach also reports the messages
+// logged before it, so the start of the load is not missed.
+export function recordOffscreenConsole(
+  cdp: CdpPipe,
+  extensionId: string,
+  entries: ConsoleEntry[],
+): void {
+  const sessions = new Set<string>();
+  const attachedTargets = new Set<string>();
+  const offscreenUrl = `chrome-extension://${extensionId}/offscreen.html`;
+  cdp.onEvent((msg) => {
+    // The document's Target.targetCreated comes with an empty url; its url arrives with Target.targetInfoChanged.
+    if (
+      (msg.method === "Target.targetCreated" ||
+        msg.method === "Target.targetInfoChanged") &&
+      msg.params.targetInfo.url === offscreenUrl
+    ) {
+      const { targetId } = msg.params.targetInfo;
+      if (attachedTargets.has(targetId)) return;
+      attachedTargets.add(targetId);
+      cdp
+        .send("Target.attachToTarget", {
+          targetId,
+          flatten: true,
+        })
+        .then(({ sessionId }: { sessionId: string }) => {
+          sessions.add(sessionId);
+          return cdp.send("Runtime.enable", {}, sessionId);
+        })
+        .catch((e: unknown) => {
+          entries.push({ time: Date.now(), type: "attach", text: String(e) });
+        });
+      return;
+    }
+    if (
+      msg.method === "Runtime.consoleAPICalled" &&
+      msg.sessionId !== undefined &&
+      sessions.has(msg.sessionId)
+    )
+      entries.push({
+        time: msg.params.timestamp,
+        type: msg.params.type,
+        text: msg.params.args
+          .map((a: { value?: unknown; description?: string }) =>
+            typeof a.value === "string"
+              ? a.value
+              : a.value !== undefined
+                ? JSON.stringify(a.value)
+                : (a.description ?? ""),
+          )
+          .join(" "),
+      });
+  });
+}
+
+// One model load each: the backends of llama.cpp's "load_tensors: <backend> model buffer size" lines after its
+// "load_tensors: loading model tensors" line, e.g. ["WebGPU", ...] with WebGPU and no "WebGPU" on the CPU.
+export function modelLoads(entries: ConsoleEntry[]): string[][] {
+  const loads: string[][] = [];
+  for (const e of entries) {
+    if (/load_tensors: loading model tensors/.test(e.text)) loads.push([]);
+    const m = /load_tensors:\s+(\S+) model buffer size/.exec(e.text);
+    if (m) loads.at(-1)?.push(m[1]);
+  }
+  return loads;
 }
 
 // Requests the extension (its service worker, offscreen document, pages and their workers) sent, from Chrome's net

@@ -4,7 +4,7 @@
 
 翻訳エンジンは 2 つから選ぶ。
 
-- **内蔵**（既定）: 拡張の中（offscreen document）で [wllama](https://github.com/ngxson/wllama)（llama.cpp の WebAssembly 版）を動かし、PLaMo 3 Translate 0.8B で訳す。llama-server は要らない。計算は CPU。
+- **内蔵**（既定）: 拡張の中（offscreen document）で [wllama](https://github.com/ngxson/wllama)（llama.cpp の WebAssembly 版）を動かし、PLaMo 3 Translate 0.8B で訳す。llama-server は要らない。計算は CPU（既定）か WebGPU。
 - **ローカル LLM**: 自分で起動した llama-server に送る。内蔵より 4 倍ほど速く、2B・8B のモデルも使える。
 
 外部と通信するのは、内蔵のモデルを取得するとき（設定画面の「モデルを取得」を押したとき）の `huggingface.co`（とそのリダイレクト先の `*.hf.co`）だけ。翻訳中の送信先は、内蔵なら拡張の中、ローカル LLM ならローカルの llama-server だけ。
@@ -100,8 +100,9 @@ llama-server --models-dir ~/.local/share/models/plamo --host 127.0.0.1 --port 80
 
 | 項目 | 内容 | 既定 |
 | --- | --- | --- |
-| 翻訳エンジン | 内蔵（拡張の中の wllama + PLaMo 3 Translate 0.8B、CPU）か、ローカル LLM（llama-server） | 内蔵 |
+| 翻訳エンジン | 内蔵（拡張の中の wllama + PLaMo 3 Translate 0.8B）か、ローカル LLM（llama-server） | 内蔵 |
 | モデルの取得（内蔵のとき） | モデルの状態（未取得 / 取得中の ％ と MB / 取得済み）と「モデルを取得」ボタン。押した時点で取得する（「保存」とは別）。取得済みなら押せない。失敗したときはボタンの横に理由を出す。取得し直す・削除する機能はない | 未取得 |
+| 計算に使う装置（内蔵のとき） | CPU か WebGPU。WebGPU を選んで使えないときは CPU で動く。変えたら次の翻訳でモデルを読み込み直す。M1 Pro の Mac では CPU のほうが速かった | CPU |
 | llama-server の URL（ローカル LLM のとき） | 送信先。解析できる URL だけ保存でき、末尾の `/` は除く。拡張が接続できるのは `http://localhost` と `http://127.0.0.1` のみ（`host_permissions`）。URL を変えたら「モデルの一覧を取り直す」を押す | `http://127.0.0.1:8080` |
 | モデル（ローカル LLM のとき） | その URL の `/v1/models` の一覧から選ぶ。「先頭のモデルを使う」は一覧の先頭 | 先頭のモデルを使う |
 | 送り方 | 並列: 同時に 4 段落まで送り、ページの説明と前後の段落の原文を `context` に入れる。直列: 1 段落ずつ順に送り、直前に訳せた段落の原文と訳文を翻訳履歴として渡す（`context` はページの説明だけ） | 並列 |
@@ -115,7 +116,7 @@ llama-server --models-dir ~/.local/share/models/plamo --host 127.0.0.1 --port 80
 ## 現在の制限
 
 - 内蔵エンジンは llama-server より遅い（M1 Pro の Mac で 4 倍ほど。基準ページの 105 段落で 76 秒前後）。速さが要るときはローカル LLM を使う。
-- 内蔵エンジンのモデルは PLaMo 3 Translate 0.8B だけ（2B・8B や任意の GGUF はローカル LLM で使う）。計算は常に CPU（WebGPU を選ぶ設定は後続）。内蔵エンジンの offscreen document は一度開くと、拡張が止まるまで閉じない（使わない間に閉じる処理は後続）。
+- 内蔵エンジンのモデルは PLaMo 3 Translate 0.8B だけ（2B・8B や任意の GGUF はローカル LLM で使う）。内蔵エンジンの offscreen document は一度開くと、拡張が止まるまで閉じない（使わない間に閉じる処理は後続）。
 
 - ページが訳文をさらに書き換えた段落は、その内容を新しい原文として訳し直す。オフにしたとき、ページが書き換えた段落はページの内容のまま残す。
 - 用語集は語形の違い（複数形など）を扱わない。
