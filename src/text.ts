@@ -66,6 +66,14 @@ type RestoreResult =
 // A tag in the translation: a closing tag, or an opening tag with whatever attributes the model wrote.
 const TAG = /<\/([a-z][a-z0-9-]*)>|<([a-z][a-z0-9-]*)(?:\s[^<>]*)?>/g;
 
+// The paragraph's text alone, escaped like toTagged's: sent when the tags never match.
+export const toPlain = (nodes: InlineNode[]): string =>
+  nodes
+    .map((node) =>
+      typeof node === "string" ? escapeText(node) : toPlain(node.children),
+    )
+    .join("");
+
 // Rebuilds the translated paragraph: each tag becomes its source element around the translated children.
 export function restoreTags(text: string, elements: TagMap): RestoreResult {
   const problems = checkTags(text, elements);
