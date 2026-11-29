@@ -4,6 +4,7 @@ import {
   type InlineNode,
   restoreTags,
   toTagged,
+  toPlain,
 } from "../src/text.ts";
 
 const el = (kind: string, ...children: InlineNode[]): InlineElement => ({
@@ -176,6 +177,22 @@ describe("restoreTags", () => {
     expect(restoreTags(translated, guardrails.elements)).toEqual({
       ok: false,
       problems,
+    });
+  });
+});
+
+describe("toPlain", () => {
+  test("keeps only the text of every element, escaped, so it restores with no elements", () => {
+    const plain = toPlain([
+      "the ",
+      el("span", "20", el("sup", "th"), " Edition,"),
+      el("clipPath", " a"),
+      " <b> & c",
+    ]);
+    expect(plain).toBe("the 20th Edition, a &lt;b&gt; &amp; c");
+    expect(restoreTags(plain, {})).toEqual({
+      ok: true,
+      nodes: ["the 20th Edition, a <b> & c"],
     });
   });
 });

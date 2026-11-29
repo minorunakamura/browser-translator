@@ -19,6 +19,7 @@ import {
   buildParallelContext,
   restoreTags,
   toTagged,
+  toPlain,
 } from "./text.ts";
 
 const MARK = "data-browser-translator";
@@ -250,13 +251,27 @@ function translator(root: HTMLElement, options: TranslatorOptions) {
       next: serial ? "" : (connected[i + 1]?.source ?? ""),
     });
     const domOf = new Map<InlineElement, Element>();
-    const { text, elements } = toTagged(toInline(p.el, domOf));
+    const inline = toInline(p.el, domOf);
+    const { text, elements } = toTagged(inline);
     const tagged = text.replace(/\s+/g, " ").trim();
     let reason = "";
-    for (const retry of [false, true]) {
+    let mismatch = false;
+    const attempts = [
+      { sent: tagged, tags: elements, retry: false, plain: false },
+      { sent: tagged, tags: elements, retry: true, plain: false },
+      // Tags that never matched: the text alone is sent, and the paragraph's inline elements are not kept.
+      {
+        sent: toPlain(inline).replace(/\s+/g, " ").trim(),
+        tags: {},
+        retry: false,
+        plain: true,
+      },
+    ];
+    for (const { sent, tags, retry, plain } of attempts) {
+      if (plain && !mismatch) break;
       const req: TranslateRequest = {
         type: "translate",
-        source: tagged,
+        source: sent,
         context,
         retry,
         history,
@@ -271,17 +286,19 @@ function translator(root: HTMLElement, options: TranslatorOptions) {
         else if (res.noModel) options.onNoModel();
         else if (res.truncated) {
           reason = "長すぎて途中で切れました";
+          mismatch = false;
           continue; // treated like a tag mismatch: retry once, then keep the original
         } else markFailed(p, res.message);
         return;
       }
-      const restored = restoreTags(res.text, elements);
+      const restored = restoreTags(res.text, tags);
       if (restored.ok) {
         show(p, toDom(restored.nodes, domOf));
-        if (serial) history = { source: tagged, translation: res.text };
+        if (serial) history = { source: sent, translation: res.text };
         return;
       }
       reason = `タグが合いません: ${restored.problems.join(", ")}`;
+      mismatch = true;
     }
     markFailed(p, reason);
   }
