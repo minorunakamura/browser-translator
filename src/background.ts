@@ -49,6 +49,8 @@ export type BuiltinRequest = {
   temperature: number;
   device: Settings["device"];
 };
+// The offscreen document has had no completion for 5 minutes: the service worker may close it.
+export type OffscreenIdleMessage = { type: "offscreenIdle" };
 export type BuiltinResponse =
   | { ok: true; text: string; finishReason: string | null }
   | { ok: false; noModel: boolean; message: string };
@@ -120,11 +122,16 @@ const failure = (
   message,
 });
 
-// Opened on the first built-in request and kept open; concurrent requests wait for the same check and creation.
+// Opened on a built-in request; concurrent requests wait for the same check and creation. A request made while the
+// document is being closed waits for the close and opens it again.
 let openingOffscreen: Promise<void> | undefined;
+let closingOffscreen: Promise<void> | undefined;
+// Built-in requests from their start to their response: the offscreen document is not closed while any runs.
+let builtinRunning = 0;
 
 function openOffscreen(): Promise<void> {
   openingOffscreen ??= (async () => {
+    await closingOffscreen;
     if (await chrome.offscreen.hasDocument()) return;
     await chrome.offscreen.createDocument({
       url: "offscreen.html",
@@ -137,6 +144,18 @@ function openOffscreen(): Promise<void> {
   return openingOffscreen;
 }
 
+// The offscreen document reports 5 minutes without a completion. While a built-in request runs here the report is
+// ignored: the document reports again 5 minutes after its last completion.
+function closeIdleOffscreen(): void {
+  if (builtinRunning > 0 || closingOffscreen) return;
+  closingOffscreen = chrome.offscreen
+    .closeDocument()
+    .catch(() => {}) // already closed
+    .finally(() => {
+      closingOffscreen = undefined;
+    });
+}
+
 // Parallel requests all report the missing model at once; the options page is opened once for them.
 let openingOptions: Promise<void> | undefined;
 
@@ -145,6 +164,7 @@ async function completeBuiltin(
   temperature: number,
   device: Settings["device"],
 ): Promise<TranslateResponse> {
+  builtinRunning++;
   try {
     await openOffscreen();
     const req: BuiltinRequest = {
@@ -170,6 +190,8 @@ async function completeBuiltin(
     return failure(e instanceof Error ? e.message : String(e), {
       builtinFailed: true,
     });
+  } finally {
+    builtinRunning--;
   }
 }
 
@@ -279,10 +301,18 @@ chrome.commands.onCommand.addListener((command, tab) => {
 
 chrome.runtime.onMessage.addListener(
   (
-    msg: TranslateRequest | ModelsRequest | StatusMessage,
+    msg:
+      | TranslateRequest
+      | ModelsRequest
+      | StatusMessage
+      | OffscreenIdleMessage,
     sender,
     sendResponse,
   ) => {
+    if (msg.type === "offscreenIdle") {
+      closeIdleOffscreen();
+      return false;
+    }
     if (msg.type === "status") {
       if (sender.tab?.id !== undefined)
         setBadge(sender.tab.id, msg.state).catch(console.error);

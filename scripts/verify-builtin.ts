@@ -8,9 +8,11 @@
 //   5. 「計算に使う装置」: verify-translate.ts translate with --device=cpu and --device=webgpu (each a new Chrome; the
 //      offscreen document's console tells the devices apart), then in one Chrome CPU → WebGPU saved while the page
 //      is being translated → CPU again: each change loads the model again on the next request.
+//   6. Closing: the offscreen document stays while the page is being translated, closes about 5 minutes after the
+//      last completion (the tab still in translation mode), and the next translation opens it again and translates.
 // Every launch writes Chrome's net log; the extension's requests in it show what left the machine.
-// Usage: node scripts/verify-builtin.ts <evidenceDir> [--only=device]
-//   --only=device: after 1 and 2 (the model has to be downloaded into the new profile), only 5.
+// Usage: node scripts/verify-builtin.ts <evidenceDir> [--only=device|--only=close]
+//   --only=device / --only=close: after 1 and 2 (the model has to be downloaded into the new profile), only 5 / 6.
 // Run `pnpm run build` first so dist/ is up to date. No llama-server is needed. The download takes about a minute.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -45,9 +47,12 @@ const GLOSSARY = "pi = パイ\nharness = 実行基盤\n";
 const argv = process.argv.slice(2);
 const [evidenceDir] = argv.filter((a) => !a.startsWith("--"));
 const only = argv.find((a) => a.startsWith("--only="))?.slice(7);
-if (!evidenceDir || (only !== undefined && only !== "device")) {
+if (
+  !evidenceDir ||
+  (only !== undefined && only !== "device" && only !== "close")
+) {
   console.error(
-    "usage: node scripts/verify-builtin.ts <evidenceDir> [--only=device]",
+    "usage: node scripts/verify-builtin.ts <evidenceDir> [--only=device|--only=close]",
   );
   process.exit(2);
 }
@@ -749,13 +754,199 @@ async function phaseDevice(
   await phaseDeviceSwitch();
 }
 
+// The offscreen document closes this long after its last completion (src/offscreen.ts).
+const IDLE_CLOSE_MS = 5 * 60 * 1000;
+
+// --- 6: in one Chrome, translate the reference page (the offscreen document is there at every sample while
+// requests run), leave the tab in translation mode and wait: the document closes about 5 minutes after the last
+// completion. Then reload, translate again: the document opens again and the model is loaded a second time.
+async function phaseClose(): Promise<void> {
+  const chrome = launchChrome({
+    extraArgs: [
+      "--window-size=1280,1000",
+      `--log-net-log=${netLogOf("close")}`,
+    ],
+    keptUserDataDir: profile,
+  });
+  try {
+    const { cdp } = chrome;
+    const { sessionId: sw } = await loadExtensionAndAttachWorker(
+      cdp,
+      extensionPath,
+    );
+    const offscreenConsole: ConsoleEntry[] = [];
+    recordOffscreenConsole(cdp, extensionId, offscreenConsole);
+    const requests: WorkerRequest[] = [];
+    await recordBuiltinRequests(cdp, sw, requests);
+    const saved = await applyOptions(cdp, extensionId, sw, {
+      screenshot: join(evidenceDir, "builtin-6-options.png"),
+      mode: "parallel",
+      display: "replace",
+      device: "cpu",
+    });
+    const offscreenOpen = async () =>
+      (await targets(cdp)).some((t) => t.url.endsWith("/offscreen.html"));
+    const openBefore = await offscreenOpen();
+    const page = await openPage(cdp, REFERENCE_PAGE);
+    const translated = (): Promise<number> =>
+      evaluate(
+        cdp,
+        page.sessionId,
+        `document.querySelectorAll('[data-browser-translator="translated"]').length`,
+      );
+    // Translates until the count stays the same with nothing in flight; samples whether the offscreen document is
+    // there while requests run.
+    const translate = async (name: string) => {
+      const from = requests.length;
+      await cdp.send("Target.activateTarget", { targetId: page.targetId });
+      await cdp.send("Extensions.triggerAction", {
+        id: extensionId,
+        targetId: page.tab,
+      });
+      const samplesWhileRunning: boolean[] = [];
+      let last = -1;
+      let stableFor = 0;
+      const t0 = Date.now();
+      while (stableFor < 8 && Date.now() - t0 < 900000) {
+        await sleep(1000);
+        const n = await translated();
+        const sent = requests.slice(from);
+        const idle = sent.every((r) => r.finished !== undefined);
+        if (sent.length > 0 && !idle)
+          samplesWhileRunning.push(await offscreenOpen());
+        stableFor = n === last && n > 0 && idle ? stableFor + 1 : 0;
+        last = n;
+      }
+      await evaluate(cdp, page.sessionId, "window.scrollTo(0, 0)");
+      await screenshot(cdp, page.sessionId, `builtin-6-${name}.png`);
+      const sent = requests.slice(from);
+      return {
+        translated: last,
+        requests: sent.length,
+        failed: sent.filter((r) => r.failed !== undefined).map((r) => r.failed),
+        samplesWhileRunning,
+        // Wall clock (ms) of the last response, from the service worker's clock.
+        lastFinished: Math.max(
+          ...sent.map(
+            (r) => ((r.wallTime ?? 0) + (r.finished ?? 0) - r.started) * 1000,
+          ),
+        ),
+      };
+    };
+
+    const first = await translate("first");
+    // The tab stays in translation mode; the document is looked for every 5 seconds until it is gone.
+    const fromWait = requests.length;
+    const presentAt: number[] = [];
+    let closedAt: number | undefined;
+    while (Date.now() - first.lastFinished < IDLE_CLOSE_MS + 120000) {
+      await sleep(5000);
+      if (await offscreenOpen()) presentAt.push(Date.now());
+      else {
+        closedAt = Date.now();
+        break;
+      }
+    }
+    const badgeWhileWaiting = await evaluate(
+      cdp,
+      sw,
+      `chrome.tabs.query({}).then((tabs) => chrome.action.getBadgeText({ tabId: tabs.find((t) => t.url === ${JSON.stringify(REFERENCE_PAGE)}).id }))`,
+    );
+    const requestsWhileWaiting = requests.length - fromWait;
+    const lastPresent = presentAt.at(-1) ?? first.lastFinished;
+    const closedAfterSeconds =
+      closedAt === undefined
+        ? undefined
+        : Math.round((closedAt - first.lastFinished) / 1000);
+
+    // Reloading the page ends translation mode; translating again opens the document again.
+    const loaded = cdp.waitFor(
+      "Page.loadEventFired",
+      (_p, msg) => msg.sessionId === page.sessionId,
+      60000,
+    );
+    await cdp.send("Page.navigate", { url: REFERENCE_PAGE }, page.sessionId);
+    await loaded;
+    await sleep(2000);
+    const openBeforeReopen = await offscreenOpen();
+    const second = await translate("reopened");
+    const openAfterReopen = await offscreenOpen();
+    const loads = modelLoads(offscreenConsole);
+    record.close = {
+      stored: saved.stored,
+      openBefore,
+      first: {
+        ...first,
+        samplesWhileRunning: first.samplesWhileRunning.length,
+      },
+      firstOpenWhileRunning: first.samplesWhileRunning.every(Boolean),
+      badgeWhileWaiting,
+      requestsWhileWaiting,
+      presentSamples: presentAt.length,
+      lastPresentAfterSeconds: Math.round(
+        (lastPresent - first.lastFinished) / 1000,
+      ),
+      closedAfterSeconds,
+      openBeforeReopen,
+      second: {
+        ...second,
+        samplesWhileRunning: second.samplesWhileRunning.length,
+      },
+      secondOpenWhileRunning: second.samplesWhileRunning.every(Boolean),
+      openAfterReopen,
+      modelLoads: loads,
+      consoleErrors: offscreenConsole
+        .filter((e) => e.type === "error")
+        .map((e) => e.text),
+    };
+    writeFileSync(
+      join(evidenceDir, "builtin-6-offscreen-console.json"),
+      `${JSON.stringify(offscreenConsole, null, 2)}\n`,
+    );
+    // The document is opened by the first request, not before.
+    checks.closeOpenWhileTranslating =
+      !openBefore &&
+      first.requests > 0 &&
+      first.failed.length === 0 &&
+      first.samplesWhileRunning.length > 0 &&
+      first.samplesWhileRunning.every(Boolean);
+    // Still there just before 5 minutes and gone shortly after, with the tab still in translation mode (ON) and no
+    // request meanwhile. The 5-second samples and the clock starting in the offscreen document a little before the
+    // service worker sees the response give the margins.
+    checks.closeAfterIdle =
+      closedAfterSeconds !== undefined &&
+      closedAfterSeconds >= IDLE_CLOSE_MS / 1000 - 5 &&
+      closedAfterSeconds <= IDLE_CLOSE_MS / 1000 + 60 &&
+      lastPresent - first.lastFinished >= IDLE_CLOSE_MS - 15000 &&
+      badgeWhileWaiting === "ON" &&
+      requestsWhileWaiting === 0;
+    // Opened again by the next translation, which loads the model again (one load per open) and translates.
+    checks.reopenTranslates =
+      !openBeforeReopen &&
+      openAfterReopen &&
+      second.translated > 0 &&
+      second.failed.length === 0 &&
+      second.samplesWhileRunning.every(Boolean) &&
+      loads.length === 2 &&
+      loads.every((l) => l.length > 0);
+  } finally {
+    await chrome.close();
+  }
+  const { requests: net, truncated } = extensionNetLog(
+    netLogOf("close"),
+    extensionId,
+  );
+  record.netLogClose = { urls: net.map((r) => r.url), truncated };
+  checks.closeNoExternal = net.filter((r) => external(r.url)).length === 0;
+}
+
 try {
   await phaseNoModelAndDownload();
   if (!checks.downloadDone) throw new Error("the model was not downloaded");
   const helpers: Record<string, ReturnType<typeof runHelper>> = {};
   record.helpers = helpers;
   const sub = join(evidenceDir, "builtin-helpers");
-  if (only !== "device") {
+  if (only === undefined) {
     helpers.translate = runHelper("translate", "verify-translate.ts", [
       "translate",
       sub,
@@ -771,7 +962,8 @@ try {
       sub,
     ]);
   }
-  await phaseDevice(helpers);
+  if (only !== "close") await phaseDevice(helpers);
+  if (only !== "device") await phaseClose();
   for (const [name, h] of Object.entries(helpers)) {
     checks[`${name}HelperPassed`] = h.exit === 0;
     checks[`${name}NoExternal`] = h.externalRequests.length === 0;

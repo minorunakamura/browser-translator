@@ -1,6 +1,10 @@
 // Offscreen document: runs the built-in engine (wllama, on the CPU or WebGPU) and completes the prompts the service worker sends.
 import { Wllama } from "@wllama/wllama";
-import type { BuiltinRequest, BuiltinResponse } from "./background.ts";
+import type {
+  BuiltinRequest,
+  BuiltinResponse,
+  OffscreenIdleMessage,
+} from "./background.ts";
 import { BUILTIN_MODEL_URL, type Settings } from "./settings.ts";
 import { PLAMO_STOP } from "./text.ts";
 
@@ -67,8 +71,38 @@ function engineFor(device: Settings["device"]): Engine {
   return engine;
 }
 
+// The service worker stops after about 30 seconds idle, so this document keeps the clock: 5 minutes after the last
+// completion (or after opening) with none running, it tells the service worker, which closes it to free the memory.
+// The report repeats every 5 minutes while the document stays open (the service worker ignores it while a request
+// runs).
+const IDLE_CLOSE_MS = 5 * 60 * 1000;
+let completing = 0;
+let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+function armIdleTimer(): void {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    const msg: OffscreenIdleMessage = { type: "offscreenIdle" };
+    chrome.runtime.sendMessage(msg).catch(console.error);
+    armIdleTimer();
+  }, IDLE_CLOSE_MS);
+}
+
 async function complete(req: BuiltinRequest): Promise<BuiltinResponse> {
-  const engine = engineFor(req.device);
+  completing++;
+  clearTimeout(idleTimer);
+  try {
+    return await completeOn(engineFor(req.device), req);
+  } finally {
+    completing--;
+    if (completing === 0) armIdleTimer();
+  }
+}
+
+async function completeOn(
+  engine: Engine,
+  req: BuiltinRequest,
+): Promise<BuiltinResponse> {
   engine.running++;
   try {
     const wllama = await engine.wllama;
@@ -106,3 +140,5 @@ chrome.runtime.onMessage.addListener(
     return true; // keeps sendResponse alive for the async reply
   },
 );
+
+armIdleTimer();
