@@ -5,8 +5,12 @@
 //      (verify-translate.ts translate, bilingual), react.dev/learn (verify-react.ts replace) and the reader
 //      (verify-reader-translate.ts replace).
 //   4. Serial mode with the glossary, then parallel: the prompts the service worker sends to the offscreen document.
+//   5. 「計算に使う装置」: verify-translate.ts translate with --device=cpu and --device=webgpu (each a new Chrome; the
+//      offscreen document's console tells the devices apart), then in one Chrome CPU → WebGPU saved while the page
+//      is being translated → CPU again: each change loads the model again on the next request.
 // Every launch writes Chrome's net log; the extension's requests in it show what left the machine.
-// Usage: node scripts/verify-builtin.ts <evidenceDir>
+// Usage: node scripts/verify-builtin.ts <evidenceDir> [--only=device]
+//   --only=device: after 1 and 2 (the model has to be downloaded into the new profile), only 5.
 // Run `pnpm run build` first so dist/ is up to date. No llama-server is needed. The download takes about a minute.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -21,12 +25,15 @@ import {
   sleep,
 } from "./cdp.ts";
 import {
+  type ConsoleEntry,
   type WorkerRequest,
   applyOptions,
   extensionNetLog,
   maxInFlight,
+  modelLoads,
   pfml3Elements,
   recordBuiltinRequests,
+  recordOffscreenConsole,
   recordWorkerRequests,
 } from "./extension.ts";
 
@@ -35,9 +42,13 @@ const REFERENCE_PAGE =
 // Same glossary as scripts/verify-settings.ts.
 const GLOSSARY = "pi = パイ\nharness = 実行基盤\n";
 
-const [evidenceDir] = process.argv.slice(2);
-if (!evidenceDir) {
-  console.error("usage: node scripts/verify-builtin.ts <evidenceDir>");
+const argv = process.argv.slice(2);
+const [evidenceDir] = argv.filter((a) => !a.startsWith("--"));
+const only = argv.find((a) => a.startsWith("--only="))?.slice(7);
+if (!evidenceDir || (only !== undefined && only !== "device")) {
+  console.error(
+    "usage: node scripts/verify-builtin.ts <evidenceDir> [--only=device]",
+  );
   process.exit(2);
 }
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
@@ -582,26 +593,185 @@ async function phasePrompts(): Promise<void> {
   checks.promptsNoExternal = net.filter((r) => external(r.url)).length === 0;
 }
 
+// --- 5 (the second half): in one Chrome, CPU, then WebGPU saved while the CPU's completions are still running, then
+// CPU again on a reloaded page. Each change loads the model again (a new "load_tensors" in the offscreen document's
+// console) and no request fails (the old instance is exited only after its running completions).
+async function phaseDeviceSwitch(): Promise<void> {
+  const chrome = launchChrome({
+    extraArgs: [
+      "--window-size=1280,1000",
+      `--log-net-log=${netLogOf("device-switch")}`,
+    ],
+    keptUserDataDir: profile,
+  });
+  try {
+    const { cdp } = chrome;
+    const { sessionId: sw } = await loadExtensionAndAttachWorker(
+      cdp,
+      extensionPath,
+    );
+    const offscreenConsole: ConsoleEntry[] = [];
+    recordOffscreenConsole(cdp, extensionId, offscreenConsole);
+    const requests: WorkerRequest[] = [];
+    await recordBuiltinRequests(cdp, sw, requests);
+    const save = (device: "cpu" | "webgpu", name: string) =>
+      applyOptions(cdp, extensionId, sw, {
+        screenshot: join(evidenceDir, `builtin-5-options-${name}.png`),
+        mode: "parallel",
+        display: "replace",
+        device,
+      });
+    const stored: Record<string, unknown>[] = [
+      (await save("cpu", "cpu")).stored,
+    ];
+    const page = await openPage(cdp, REFERENCE_PAGE);
+    const translated = (): Promise<number> =>
+      evaluate(
+        cdp,
+        page.sessionId,
+        `document.querySelectorAll('[data-browser-translator="translated"]').length`,
+      );
+    const toggle = () =>
+      cdp.send("Extensions.triggerAction", {
+        id: extensionId,
+        targetId: page.tab,
+      });
+    // Done when the translated count stays the same with nothing in flight.
+    const waitDone = async () => {
+      let last = -1;
+      let stableFor = 0;
+      const t0 = Date.now();
+      while (stableFor < 8 && Date.now() - t0 < 900000) {
+        await sleep(1000);
+        const n = await translated();
+        const idle = requests.every((r) => r.finished !== undefined);
+        stableFor = n === last && n > 0 && idle ? stableFor + 1 : 0;
+        last = n;
+      }
+      return last;
+    };
+
+    await toggle();
+    const t0 = Date.now();
+    let first = 0;
+    while (first < 3 && Date.now() - t0 < 300000) {
+      await sleep(500);
+      first = await translated();
+    }
+    const runningAtSwitch = requests.filter(
+      (r) => r.finished === undefined,
+    ).length;
+    stored.push((await save("webgpu", "webgpu")).stored);
+    await cdp.send("Target.activateTarget", { targetId: page.targetId });
+    const afterWebgpu = await waitDone();
+    await evaluate(cdp, page.sessionId, "window.scrollTo(0, 0)");
+    await screenshot(cdp, page.sessionId, "builtin-5-switch-webgpu.png");
+
+    await toggle(); // off
+    await sleep(1000);
+    stored.push((await save("cpu", "cpu-again")).stored);
+    const loaded = cdp.waitFor(
+      "Page.loadEventFired",
+      (_p, msg) => msg.sessionId === page.sessionId,
+      60000,
+    );
+    await cdp.send("Page.navigate", { url: REFERENCE_PAGE }, page.sessionId);
+    await loaded;
+    await sleep(2000);
+    await cdp.send("Target.activateTarget", { targetId: page.targetId });
+    const fromCpuAgain = requests.length;
+    await toggle();
+    const afterCpuAgain = await waitDone();
+    await evaluate(cdp, page.sessionId, "window.scrollTo(0, 0)");
+    await screenshot(cdp, page.sessionId, "builtin-5-switch-cpu-again.png");
+
+    const loads = modelLoads(offscreenConsole);
+    // The devices of the requests in the order they were sent, runs of the same device merged.
+    const devices = requests
+      .map((r) => r.body?.device)
+      .filter((d, i, all) => i === 0 || d !== all[i - 1]);
+    const failed = requests.filter((r) => r.failed !== undefined);
+    record.deviceSwitch = {
+      stored,
+      translatedBeforeSwitch: first,
+      runningAtSwitch,
+      afterWebgpu,
+      afterCpuAgain,
+      requests: requests.length,
+      requestDevices: devices,
+      cpuAgainRequests: requests.length - fromCpuAgain,
+      failed: failed.map((r) => r.failed),
+      modelLoads: loads,
+      consoleErrors: offscreenConsole
+        .filter((e) => e.type === "error")
+        .map((e) => e.text),
+    };
+    writeFileSync(
+      join(evidenceDir, "builtin-5-switch-offscreen-console.json"),
+      `${JSON.stringify(offscreenConsole, null, 2)}\n`,
+    );
+    checks.deviceSwitchSaved =
+      stored.map((x) => x.device).join() === "cpu,webgpu,cpu";
+    checks.deviceSwitchWhileRunning = runningAtSwitch > 0;
+    checks.deviceSwitchRequests =
+      devices.join() === "cpu,webgpu,cpu" && failed.length === 0;
+    // CPU, WebGPU, CPU: three loads, only the second on WebGPU.
+    checks.deviceSwitchReloads =
+      loads.length === 3 &&
+      loads.every((l) => l.length > 0) &&
+      loads.map((l) => l.includes("WebGPU")).join() === "false,true,false";
+    checks.deviceSwitchTranslated = afterWebgpu > first && afterCpuAgain > 0;
+  } finally {
+    await chrome.close();
+  }
+  const { requests: net, truncated } = extensionNetLog(
+    netLogOf("device-switch"),
+    extensionId,
+  );
+  record.netLogDeviceSwitch = { urls: net.map((r) => r.url), truncated };
+  checks.deviceSwitchNoExternal =
+    net.filter((r) => external(r.url)).length === 0;
+}
+
+// 5: the reference page with each device (verify-translate.ts translate --device=…), then the switch in one Chrome.
+async function phaseDevice(
+  helpers: Record<string, ReturnType<typeof runHelper>>,
+): Promise<void> {
+  for (const [name, device] of [
+    ["deviceCpu", "cpu"],
+    ["deviceWebgpu", "webgpu"],
+  ])
+    helpers[name] = runHelper(name, "verify-translate.ts", [
+      "translate",
+      join(evidenceDir, `builtin-device-${device}`),
+      `--device=${device}`,
+    ]);
+  await phaseDeviceSwitch();
+}
+
 try {
   await phaseNoModelAndDownload();
   if (!checks.downloadDone) throw new Error("the model was not downloaded");
   const helpers: Record<string, ReturnType<typeof runHelper>> = {};
-  const sub = join(evidenceDir, "builtin-helpers");
-  helpers.translate = runHelper("translate", "verify-translate.ts", [
-    "translate",
-    sub,
-  ]);
-  helpers.bilingual = runHelper("bilingual", "verify-translate.ts", [
-    "bilingual",
-    sub,
-  ]);
-  await phasePrompts();
-  helpers.react = runHelper("react", "verify-react.ts", ["replace", sub]);
-  helpers.reader = runHelper("reader", "verify-reader-translate.ts", [
-    "replace",
-    sub,
-  ]);
   record.helpers = helpers;
+  const sub = join(evidenceDir, "builtin-helpers");
+  if (only !== "device") {
+    helpers.translate = runHelper("translate", "verify-translate.ts", [
+      "translate",
+      sub,
+    ]);
+    helpers.bilingual = runHelper("bilingual", "verify-translate.ts", [
+      "bilingual",
+      sub,
+    ]);
+    await phasePrompts();
+    helpers.react = runHelper("react", "verify-react.ts", ["replace", sub]);
+    helpers.reader = runHelper("reader", "verify-reader-translate.ts", [
+      "replace",
+      sub,
+    ]);
+  }
+  await phaseDevice(helpers);
   for (const [name, h] of Object.entries(helpers)) {
     checks[`${name}HelperPassed`] = h.exit === 0;
     checks[`${name}NoExternal`] = h.externalRequests.length === 0;

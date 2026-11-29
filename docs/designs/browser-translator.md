@@ -50,7 +50,7 @@ offscreen document（拡張の隠しページ）     llama-server（router モ�
                         │
 service worker（拡張の裏方）
   ・PFML3 のプロンプトを組み立て、設定の翻訳エンジンに送る（並列か直列か）
-  ・設定（翻訳エンジン、URL、モデル、送り方、表示方法、用語集）を管理する
+  ・設定（翻訳エンジン、計算に使う装置、URL、モデル、送り方、表示方法、用語集）を管理する
   ・offscreen document を開き、最後の要求から 5 分たったら閉じる（閉じる処理は後続の Work Item）
         ▲ メッセージでやり取り
         │
@@ -72,7 +72,7 @@ content script（タブごと）
 - wllama は npm の 4.0.0 をパッチを当てずにそのまま使う。manifest の CSP（`content_security_policy.extension_pages`）を `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'` にする（`'wasm-unsafe-eval'` がないと `WebAssembly.compile` が拒否される）。COOP/COEP は入れない（なくてもマルチスレッドが有効）。
 - 権限は `offscreen` と `unlimitedStorage`（保存領域が逼迫したときに、取得したモデルを消されないため。権限の警告は出ない）を足す。`host_permissions` は変えない（HF は拡張の Origin に CORS を返す）。
 - 送り方（並列・直列）の設定は、内蔵でもそのまま使う。wllama は llama-server と同じく、複数の要求をまとめて計算できる（既定 `n_parallel: 4`）。
-- 計算に使う装置は設定「計算に使う装置」で CPU（既定）か WebGPU を選ぶ。WebGPU を選んで使えないときは wllama が CPU で動かす。この設定は後続の Work Item で入れる（それまでは常に CPU、`n_gpu_layers: 0`）。
+- 計算に使う装置は設定「計算に使う装置」で CPU（既定）か WebGPU を選ぶ。CPU なら `n_gpu_layers: 0` で読み込み、WebGPU なら wllama の既定で読み込む（WebGPU を使えないときは wllama が CPU で動かす）。装置の設定が変わったら、次の要求でモデルを読み込み直す（古いインスタンスは実行中の要求が終わってから閉じる）。
 
 ### 翻訳の開始と範囲
 - ツールバーのボタンで、そのタブの翻訳モードを切り替える。オフにすると原文に戻す。

@@ -1,17 +1,17 @@
 # Feature Map（browser-translator）
 
-対象: 内蔵エンジン（モデルなしの案内・モデルの取得・offscreen document での翻訳と送信内容・起動し直しての再利用）、基準ページでの置き換え翻訳（オン・オフ・原文の吹き出し）と対訳表示、白いページ・暗いページでの吹き出しの色、React のページ（react.dev）での置き換え・対訳、あとから追加された段落（MutationObserver）、SPA の URL 変更での継続、リロードでの終了、llama-server に接続できないときの表示、設定画面（URL・モデル・送り方・表示方法・用語集）とその反映、リーダー表示、リーダーの中の翻訳（翻訳モードとの統合・リーダーの中の吹き出し・接続エラーの通知）。
-対象外（まだ手順がない）: 内蔵エンジンの読み込み・推論の失敗の通知（意図的に起こす手段がない。コードの確認だけ）、内蔵エンジンの装置（WebGPU）と offscreen document を閉じる処理（後続の Work Item で実装）、直列と並列の訳語統一の比較、用語集の語形の違い、react.dev 以外の React のページ、ページが訳文の段落を書き換えたときの訳し直し（react.dev では起きなかった）。訳文の品質の定量評価、Chrome 以外のブラウザ。
+対象: 内蔵エンジン（モデルなしの案内・モデルの取得・offscreen document での翻訳と送信内容・起動し直しての再利用・計算に使う装置）、基準ページでの置き換え翻訳（オン・オフ・原文の吹き出し）と対訳表示、白いページ・暗いページでの吹き出しの色、React のページ（react.dev）での置き換え・対訳、あとから追加された段落（MutationObserver）、SPA の URL 変更での継続、リロードでの終了、llama-server に接続できないときの表示、設定画面（URL・モデル・送り方・表示方法・用語集）とその反映、リーダー表示、リーダーの中の翻訳（翻訳モードとの統合・リーダーの中の吹き出し・接続エラーの通知）。
+対象外（まだ手順がない）: 内蔵エンジンの読み込み・推論の失敗の通知（意図的に起こす手段がない。コードの確認だけ）、内蔵エンジンの offscreen document を閉じる処理（後続の Work Item で実装）、直列と並列の訳語統一の比較、用語集の語形の違い、react.dev 以外の React のページ、ページが訳文の段落を書き換えたときの訳し直し（react.dev では起きなかった）。訳文の品質の定量評価、Chrome 以外のブラウザ。
 
 この Map は手順と期待結果だけを持つ。各回の観測結果は `.pi/verification-evidence/<run>/run.md` に書く。
 
 既定の翻訳エンジンは内蔵。「内蔵エンジン」以外の節（ローカル LLM）は、到達方法の最初に設定画面で「ローカル LLM」を選んで URL を保存する（helper は `--server` で行う。`applyOptions` に `url` を渡すとローカル LLM を選ぶ）。
 
-## 内蔵エンジン（モデルなし・モデルの取得・翻訳・送信内容・起動し直し）
+## 内蔵エンジン（モデルなし・モデルの取得・翻訳・送信内容・起動し直し・装置）
 
-- **到達方法**: 新しいプロファイルの Chrome に `dist/` を読み込み、基準ページでツールバーのボタンを押す（モデルがないので設定画面が開く）。設定画面の「モデルを取得」を押す。取得後、同じプロファイルで Chrome を起動し直し、基準ページ・react.dev/learn・リーダーの中で訳す。
+- **到達方法**: 新しいプロファイルの Chrome に `dist/` を読み込み、基準ページでツールバーのボタンを押す（モデルがないので設定画面が開く）。設定画面の「モデルを取得」を押す。取得後、同じプロファイルで Chrome を起動し直し、基準ページ・react.dev/learn・リーダーの中で訳す。続けて設定画面の「計算に使う装置」を CPU・WebGPU にしてそれぞれ基準ページを訳し、1 つの Chrome で CPU で訳している間に WebGPU を保存、CPU に戻してページを読み込み直して訳す。
 - **前提**: huggingface.co（`*.hf.co`）と外部サイトにアクセスできること。llama-server は不要。
-- **操作**: `caffeinate -i -s timeout 7200 node scripts/verify-builtin.ts <evidenceDir>`（スリープさせない。[SKILL.md](../SKILL.md) の手順 2a）（1 run に 1 回だけ取得する）。外部との通信は、各起動の Chrome の net log（`--log-net-log`）から拡張が起点の要求（service worker・offscreen document・設定画面とそれらの Worker）を取り出して数える（`extensionNetLog`）。プロンプトは service worker の `chrome.runtime.sendMessage` を CDP で包んで記録する（`recordBuiltinRequests`。製品に検証用の API はない）。
+- **操作**: `caffeinate -i -s timeout 7200 node scripts/verify-builtin.ts <evidenceDir>`（スリープさせない。[SKILL.md](../SKILL.md) の手順 2a）（1 run に 1 回だけ取得する。装置だけなら `--only=device`）。外部との通信は、各起動の Chrome の net log（`--log-net-log`）から拡張が起点の要求（service worker・offscreen document・設定画面とそれらの Worker）を取り出して数える（`extensionNetLog`）。プロンプトは service worker の `chrome.runtime.sendMessage` を CDP で包んで記録する（`recordBuiltinRequests`。製品に検証用の API はない）。読み込みの装置は offscreen document のコンソールの `load_tensors: <backend> model buffer size` の行で見分ける（`recordOffscreenConsole`・`modelLoads`）。
 - **期待と観測**（`builtin.json` の `checks`）:
   - `noModelDefaultEngine`: 新しいプロファイルでは設定が保存されていない（`loadSettings` が既定の `engine: "builtin"` を返す）。
   - `noModelOpensOptions`: ボタンを押すと `options.html` の target（`chrome://extensions` の上のダイアログ）が開く。
@@ -32,8 +32,14 @@
     - `promptsGlossary`: `harness` を語として含む段落の要求だけに `glossary` の `harness = 実行基盤` があり、`pi` はどこにもない。
     - `promptsParallelContext`: 並列は同時に 2 つ以上、context に `Previous/Next paragraph` があり、履歴がない。
     - `promptsSettings`: temperature は 0（訳し直しは 0.3）、どの要求も失敗せず `finish_reason` が `stop` か `length`（分布は `serialFinishReasons`）。
-- **証拠**: `builtin.json`、`builtin-1-{before,page-after-click,options-opened}.png`、`builtin-2-{options-no-model,options-llama-radio,downloading,downloaded}.png`、`builtin-4-{options-serial,serial-glossary,options-parallel,parallel}.png`、`builtin-<name>.log`、`builtin-helpers/`（下位の helper の JSON とスクリーンショット）。
-- **注意**: 取得は 1 分ほどで、HF の負荷を避けるため 1 run に 1 回。内蔵は llama-server より 4 倍ほど遅く、run 全体で 40〜60 分かかる。訳文はモデルの出力なので、用語集の訳語が訳文に入るか（`glossaryApplied`）は内蔵では見ない（0.8B は従わない段落がある）。内蔵の読み込み・推論の失敗の通知（「内蔵の翻訳エンジンを使えません（…）」）は起こす手段がないため、コードの確認と、通知の仕組みはローカル LLM の「接続エラー」で見る。実際のボタンのクリック・取得の進捗の見え方は手動の節。
+  - 計算に使う装置:
+    - `deviceCpuHelperPassed` / `deviceWebgpuHelperPassed`: `verify-translate.ts translate --builtin --device=cpu`・`--device=webgpu` が exit 0。その中の `deviceLoaded`: 読み込みが 1 回で、CPU では `WebGPU` の model buffer size の行がなく、WebGPU ではある。`deviceCpuNoExternal` / `deviceWebgpuNoExternal`: その起動の外部への通信が 0。
+    - `deviceSwitchSaved`: 保存した装置が CPU → WebGPU → CPU。`deviceSwitchWhileRunning`: WebGPU を保存した時点で、CPU の要求が実行中。
+    - `deviceSwitchRequests`: 要求の装置が CPU → WebGPU → CPU の順で、失敗した要求が 0（古いインスタンスは実行中の要求が終わってから閉じる）。
+    - `deviceSwitchReloads`: モデルの読み込みが 3 回で、2 回目だけが WebGPU（変えるたびに次の要求で読み込み直す）。
+    - `deviceSwitchTranslated`: WebGPU に変えた後も訳した段落が増え、CPU に戻して読み込み直したページも訳される。`deviceSwitchNoExternal`: その起動の外部への通信が 0。
+- **証拠**: `builtin.json`、`builtin-1-{before,page-after-click,options-opened}.png`、`builtin-2-{options-no-model,options-llama-radio,downloading,downloaded}.png`、`builtin-4-{options-serial,serial-glossary,options-parallel,parallel}.png`、`builtin-5-options-{cpu,webgpu,cpu-again}.png`、`builtin-5-switch-{webgpu,cpu-again}.png`、`builtin-5-switch-offscreen-console.json`、`builtin-device-{cpu,webgpu}/`（`translate.json`・`translate-offscreen-console.json`・スクリーンショット）、`builtin-<name>.log`、`builtin-helpers/`（下位の helper の JSON とスクリーンショット）。
+- **注意**: 取得は 1 分ほどで、HF の負荷を避けるため 1 run に 1 回。内蔵は llama-server より 4 倍ほど遅く、run 全体で 40〜60 分かかる。訳文はモデルの出力なので、用語集の訳語が訳文に入るか（`glossaryApplied`）は内蔵では見ない（0.8B は従わない段落がある）。内蔵の読み込み・推論の失敗の通知（「内蔵の翻訳エンジンを使えません（…）」）は起こす手段がないため、コードの確認と、通知の仕組みはローカル LLM の「接続エラー」で見る。実際のボタンのクリック・取得の進捗の見え方は手動の節。WebGPU が使えない環境では wllama が CPU で動くため、WebGPU の `deviceLoaded`・`deviceSwitchReloads` は false になる（M1 Pro の Mac + Chrome 158 では WebGPU を使える。Probe で確認済み）。
 
 ## 置き換え翻訳（基準ページ）
 

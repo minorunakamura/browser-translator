@@ -132,6 +132,10 @@ async function init(): Promise<void> {
   ))
     radio.checked = radio.value === settings.engine;
   showEngine(settings.engine);
+  for (const radio of form.querySelectorAll<HTMLInputElement>(
+    'input[name="device"]',
+  ))
+    radio.checked = radio.value === settings.device;
   savedUrl = settings.url;
   urlInput.value = settings.url;
   for (const radio of form.querySelectorAll<HTMLInputElement>(
@@ -177,8 +181,10 @@ form.addEventListener("submit", (event) => {
   const data = new FormData(form);
   const mode = data.get("mode") === "serial" ? "serial" : "parallel";
   const display = data.get("display") === "bilingual" ? "bilingual" : "replace";
+  const device = data.get("device") === "webgpu" ? "webgpu" : "cpu";
   const settings: Settings = {
     engine,
+    device,
     url,
     model: modelSelect.value,
     mode,

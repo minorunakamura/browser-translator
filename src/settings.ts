@@ -8,6 +8,8 @@ export const BUILTIN_MODEL_URL =
 export interface Settings {
   // builtin: wllama in the offscreen document. llama: the llama-server at url.
   engine: "builtin" | "llama";
+  // The built-in engine's device. webgpu: wllama's default, which falls back to the CPU when WebGPU is unavailable.
+  device: "cpu" | "webgpu";
   // llama-server base URL without a trailing "/".
   url: string;
   // "" means the first model of /v1/models.
@@ -20,6 +22,7 @@ export interface Settings {
 
 const DEFAULT_SETTINGS: Settings = {
   engine: "builtin",
+  device: "cpu",
   url: "http://127.0.0.1:8080",
   model: "",
   mode: "parallel",
