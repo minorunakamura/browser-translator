@@ -51,7 +51,8 @@ offscreen document（拡張の隠しページ）     llama-server（router モ�
 service worker（拡張の裏方）
   ・PFML3 のプロンプトを組み立て、設定の翻訳エンジンに送る（並列か直列か）
   ・設定（翻訳エンジン、計算に使う装置、URL、モデル、送り方、表示方法、用語集）を管理する
-  ・offscreen document を開き、最後の要求から 5 分たったら閉じる（閉じる処理は後続の Work Item）
+  ・offscreen document を開き、最後の要求から 5 分たったら閉じる（5 分の時計は offscreen document が持ち、
+    service worker に知らせる。service worker は 30 秒ほどで止まるため）
         ▲ メッセージでやり取り
         │
 content script（タブごと）
@@ -68,7 +69,7 @@ content script（タブごと）
 - モデルは、設定画面の「モデルを取得」ボタンで明示的に取得する（約 0.57GB、進捗を表示）。取得したモデルは OPFS（拡張ごとのブラウザ内の保存領域）に保存し、次回からは取得しない。黙ってダウンロードはしない。
 - モデルがない状態で翻訳ボタンを押したら、エラーにせず設定画面を開き、取得を促す。
 - wllama は offscreen document で動かす。service worker の中では Worker や DOM を使えず、寿命も短いため。
-- 内蔵で最初に翻訳したときにモデルを読み込む（`n_ctx: 4096`、`n_threads`・`n_parallel` は wllama の既定）。最後の翻訳の要求（の完了）から 5 分、新しい要求がなければ offscreen document を閉じて、メモリ（0.6GB 強）を解放する（タブの翻訳モードは数えない）。閉じた後の要求は、開き直してモデルを読み込み直す（1 秒前後）。閉じる処理は後続の Work Item で入れる（それまでは、一度開くと拡張が止まるまで閉じない）。
+- 内蔵で最初に翻訳したときにモデルを読み込む（`n_ctx: 4096`、`n_threads`・`n_parallel` は wllama の既定）。最後の翻訳の要求（の完了）から 5 分、新しい要求がなければ offscreen document を閉じて、メモリ（0.6GB 強）を解放する（タブの翻訳モードは数えない）。閉じた後の要求は、開き直してモデルを読み込み直す（1 秒前後）。5 分の時計は offscreen document の側に置き、満了を service worker に知らせて、service worker が閉じる（service worker は 30 秒ほどで止まり、時計を持てない）。要求の処理中は閉じない。
 - wllama は npm の 4.0.0 をパッチを当てずにそのまま使う。manifest の CSP（`content_security_policy.extension_pages`）を `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'` にする（`'wasm-unsafe-eval'` がないと `WebAssembly.compile` が拒否される）。COOP/COEP は入れない（なくてもマルチスレッドが有効）。
 - 権限は `offscreen` と `unlimitedStorage`（保存領域が逼迫したときに、取得したモデルを消されないため。権限の警告は出ない）を足す。`host_permissions` は変えない（HF は拡張の Origin に CORS を返す）。
 - 送り方（並列・直列）の設定は、内蔵でもそのまま使う。wllama は llama-server と同じく、複数の要求をまとめて計算できる（既定 `n_parallel: 4`）。
