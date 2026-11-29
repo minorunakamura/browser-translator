@@ -2,6 +2,8 @@
 // open and closed, the bar's translate button, the original-text bubble inside the reader per background and font,
 // and the connection error notice over the reader. Requests are counted on the service worker's Network domain.
 // Usage: node scripts/verify-reader-translate.ts <replace|bilingual|unreachable> <evidenceDir> --server=<url> [pageUrl]
+//        replace / bilingual also with --builtin instead of --server (the built-in engine; its model must be in
+//        --profile already) [--profile=<dir>] [--net-log=<file>] (as in scripts/verify-translate.ts)
 //   replace / bilingual: llama-server must be listening on --server; the options page saves it and the display.
 //   unreachable: nothing may be listening on --server.
 // The first reader open presses the shortcut (Alt+Shift+R, grants activeTab); later toggles call the service
@@ -19,8 +21,10 @@ import {
   sleep,
 } from "./cdp.ts";
 import {
+  BUILTIN_COMPLETIONS,
   applyOptions,
   pfml3Elements,
+  recordBuiltinRequests,
   recordWorkerRequests,
   type WorkerRequest,
 } from "./extension.ts";
@@ -28,19 +32,22 @@ import {
 const REFERENCE_PAGE =
   "https://huggingface.co/blog/ibm-research/an-indic-voice-agent-with-cuga";
 const args = process.argv.slice(2);
-const serverUrl = args
-  .find((a) => a.startsWith("--server="))
-  ?.slice("--server=".length);
+const option = (name: string) =>
+  args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const serverUrl = option("server");
+const builtin = args.includes("--builtin");
+const profile = option("profile");
+const netLog = option("net-log");
 const [mode, evidenceDir, pageUrl = REFERENCE_PAGE] = args.filter(
   (a) => !a.startsWith("--"),
 );
 if (
   (mode !== "replace" && mode !== "bilingual" && mode !== "unreachable") ||
   !evidenceDir ||
-  !serverUrl
+  !(serverUrl || (builtin && mode !== "unreachable"))
 ) {
   console.error(
-    "usage: node scripts/verify-reader-translate.ts <replace|bilingual|unreachable> <evidenceDir> --server=<url> [pageUrl]",
+    "usage: node scripts/verify-reader-translate.ts <replace|bilingual|unreachable> <evidenceDir> <--server=<url>|--builtin> [pageUrl] [--profile=<dir>] [--net-log=<file>]",
   );
   process.exit(2);
 }
@@ -286,7 +293,8 @@ function sourceOf(r: WorkerRequest): string | undefined {
     .trim();
 }
 
-// Waits until the translated + failed count of read() stops changing (6 s), at most 300 s.
+// Waits until the translated + failed count of read() stops changing (6 s, 15 s with the built-in engine, which is
+// about 4 times slower), at most 300 s (600 s).
 async function waitTranslated<T extends { translated: number; failed: number }>(
   read: () => Promise<T>,
 ) {
@@ -294,7 +302,10 @@ async function waitTranslated<T extends { translated: number; failed: number }>(
   let stableFor = 0;
   let state = await read();
   const t0 = Date.now();
-  while (stableFor < 6 && Date.now() - t0 < 300000) {
+  while (
+    stableFor < (builtin ? 15 : 6) &&
+    Date.now() - t0 < (builtin ? 600000 : 300000)
+  ) {
     await sleep(1000);
     state = await read();
     const done = state.translated + state.failed;
@@ -317,11 +328,18 @@ async function screenshot(
   writeFileSync(join(evidenceDir, file), Buffer.from(data, "base64"));
 }
 
-const chrome = launchChrome({ extraArgs: ["--window-size=1280,1000"] });
+const chrome = launchChrome({
+  extraArgs: [
+    "--window-size=1280,1000",
+    ...(netLog ? [`--log-net-log=${netLog}`] : []),
+  ],
+  keptUserDataDir: profile,
+});
 const record: Record<string, unknown> = {
   mode,
   pageUrl,
   serverUrl,
+  engine: builtin ? "builtin" : "llama",
   extensionPath,
   startedAt: new Date().toISOString(),
 };
@@ -341,8 +359,12 @@ try {
     display,
   });
   checks.optionsSaved =
-    options.stored.url === serverUrl && options.stored.display === display;
+    (builtin
+      ? options.stored.engine === "builtin"
+      : options.stored.engine === "llama" &&
+        options.stored.url === serverUrl) && options.stored.display === display;
   const requests = await recordWorkerRequests(cdp, sw);
+  if (builtin) await recordBuiltinRequests(cdp, sw, requests);
   const completions = (from: number, to = requests.length) =>
     requests.slice(from, to).filter((r) => r.url.endsWith("/v1/completions"));
 
@@ -510,7 +532,7 @@ try {
     checks.noticeAboveReader =
       r.open &&
       !!notice &&
-      notice.text.includes(serverUrl) &&
+      notice.text.includes(serverUrl ?? "") &&
       notice.parent === "html" &&
       notice.hitIsNotice;
     checks.badgeError = b === "ERR";
@@ -968,10 +990,13 @@ try {
   observed.requestsTotal = requests.filter((r) =>
     r.url.endsWith("/v1/completions"),
   ).length;
-  checks.allRequestsToServer = requests.every(
-    (r) =>
-      r.url.startsWith(`${serverUrl}/`) ||
-      r.url === "http://127.0.0.1:8080/v1/models",
+  // The built-in engine: no request leaves the service worker, every recorded one is a message to the offscreen
+  // document.
+  checks.allRequestsToServer = requests.every((r) =>
+    builtin
+      ? r.url === BUILTIN_COMPLETIONS
+      : r.url.startsWith(`${serverUrl}/`) ||
+        r.url === "http://127.0.0.1:8080/v1/models",
   );
 } catch (e) {
   record.error = String(e instanceof Error ? e.stack || e : e);

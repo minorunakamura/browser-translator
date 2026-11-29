@@ -1,6 +1,11 @@
 // Work Items 2 and 4: drive translation mode on a real page through the toolbar action and check the DOM.
 // Usage: node scripts/verify-translate.ts <translate|bilingual|unreachable> <evidenceDir> [pageUrl] [--server=<url>]
-//   --server: llama-server URL saved on the options page first; without it the default http://127.0.0.1:8080 is used.
+//        [--builtin] [--profile=<dir>] [--net-log=<file>]
+//   --server: the local LLM engine with this llama-server URL is saved on the options page first; without it the
+//   saved engine is used.
+//   --builtin: the built-in engine is saved on the options page first (its model must be in the profile already).
+//   --profile: a Chrome profile to reuse (kept), e.g. one with the downloaded model; otherwise a temporary one.
+//   --net-log: Chrome writes its net log there (scripts/verify-builtin.ts reads the extension's requests from it).
 //   translate:   replace display (the default); llama-server must be listening on that URL.
 //   bilingual:   the options page selects the bilingual display first; llama-server must be listening on that URL.
 //   unreachable: nothing may be listening on that URL; expects the connection error display.
@@ -21,11 +26,14 @@ import { applyOptions } from "./extension.ts";
 const REFERENCE_PAGE =
   "https://huggingface.co/blog/ibm-research/an-indic-voice-agent-with-cuga";
 const args = process.argv.slice(2);
-const serverUrl = args
-  .find((a) => a.startsWith("--server="))
-  ?.slice("--server=".length);
+const option = (name: string) =>
+  args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const serverUrl = option("server");
+const builtin = args.includes("--builtin");
+const profile = option("profile");
+const netLog = option("net-log");
 const [mode, evidenceDir, pageUrl = REFERENCE_PAGE] = args.filter(
-  (a) => !a.startsWith("--server="),
+  (a) => !a.startsWith("--"),
 );
 if (
   (mode !== "translate" && mode !== "bilingual" && mode !== "unreachable") ||
@@ -213,11 +221,18 @@ async function screenshot(
   return name;
 }
 
-const chrome = launchChrome({ extraArgs: ["--window-size=1280,1000"] });
+const chrome = launchChrome({
+  extraArgs: [
+    "--window-size=1280,1000",
+    ...(netLog ? [`--log-net-log=${netLog}`] : []),
+  ],
+  keptUserDataDir: profile,
+});
 const record: Record<string, unknown> = {
   mode,
   pageUrl,
   serverUrl: serverUrl ?? "default",
+  engine: builtin ? "builtin" : serverUrl ? "llama" : "saved",
   extensionPath,
   startedAt: new Date().toISOString(),
 };
@@ -238,7 +253,18 @@ try {
     });
     record.options = options;
     checks.optionsSaved =
+      options.stored.engine === "llama" &&
       options.stored.url === serverUrl &&
+      options.stored.display ===
+        (mode === "bilingual" ? "bilingual" : "replace");
+  } else if (builtin) {
+    const options = await applyOptions(cdp, extensionId, sw, {
+      screenshot: join(evidenceDir, `${mode}-options.png`),
+      display: mode === "bilingual" ? "bilingual" : "replace",
+    });
+    record.options = options;
+    checks.optionsSaved =
+      options.stored.engine === "builtin" &&
       options.stored.display ===
         (mode === "bilingual" ? "bilingual" : "replace");
   } else if (mode === "bilingual") {
@@ -320,7 +346,9 @@ try {
     let last = -1;
     let stableFor = 0;
     const t0 = Date.now();
-    while (stableFor < 6 && Date.now() - t0 < 300000) {
+    // The built-in engine is about 4 times slower: a longer quiet period, so a slow paragraph does not end the wait.
+    const quiet = builtin ? 15 : 6;
+    while (stableFor < quiet && Date.now() - t0 < 600000) {
       await sleep(1000);
       const o = await evaluate(cdp, page, OBSERVE);
       const done = o.translatedCount + o.failed.length;

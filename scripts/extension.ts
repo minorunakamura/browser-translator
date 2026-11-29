@@ -1,10 +1,12 @@
 // Verification helpers for the extension's own UI and traffic: the options page and the service worker's requests.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { type CdpPipe, evaluate, sleep } from "./cdp.ts";
 
 // What the options page form is filled with; glossary is the textarea text ("source = target" per line).
+// With url the local LLM engine is chosen and its URL and models are filled; without url the built-in engine is
+// chosen and the llama-server rows are skipped.
 export interface OptionsInput {
-  url: string;
+  url?: string;
   // Path of a screenshot of the page after saving.
   screenshot: string;
   model?: string;
@@ -23,7 +25,7 @@ export interface OptionsResult {
 // The models status after the list was fetched (or failed).
 const settled = (t: string) => t !== "" && t !== "取得中…";
 
-// Opens chrome-extension://<id>/options.html in a new tab, fills the form like a user (URL, reload models,
+// Opens chrome-extension://<id>/options.html in a new tab, fills the form like a user (engine, URL, reload models,
 // select, radios, textarea), presses 保存 and returns what the page showed and what was stored.
 export async function applyOptions(
   cdp: CdpPipe,
@@ -53,23 +55,35 @@ export async function applyOptions(
     }
     throw new Error(`#${id} did not settle: ${await text(id)}`);
   };
-  // The page loads the saved settings and lists the models of the saved URL first.
-  await waitText("models-status", settled);
+  // The page loads the saved settings (the model state of the built-in engine is shown last).
+  await waitText("model-state", (t) => t !== "");
+  const engine = input.url === undefined ? "builtin" : "llama";
   await evaluate(
     cdp,
     page,
-    `(() => {
-      document.getElementById("url").value = ${JSON.stringify(input.url)};
-      document.getElementById("models-status").textContent = "";
-      document.getElementById("reload-models").click();
-    })()`,
+    `document.querySelector('input[name="engine"][value="${engine}"]').click()`,
   );
-  const modelsStatus = await waitText("models-status", settled);
-  const modelOptions: OptionsResult["modelOptions"] = await evaluate(
-    cdp,
-    page,
-    `[...document.getElementById("model").options].map((o) => ({ value: o.value, text: o.textContent }))`,
-  );
+  let modelsStatus = "";
+  let modelOptions: OptionsResult["modelOptions"] = [];
+  if (input.url !== undefined) {
+    // Choosing the local LLM lists the models of the saved URL first.
+    await waitText("models-status", settled);
+    await evaluate(
+      cdp,
+      page,
+      `(() => {
+        document.getElementById("url").value = ${JSON.stringify(input.url)};
+        document.getElementById("models-status").textContent = "";
+        document.getElementById("reload-models").click();
+      })()`,
+    );
+    modelsStatus = await waitText("models-status", settled);
+    modelOptions = await evaluate(
+      cdp,
+      page,
+      `[...document.getElementById("model").options].map((o) => ({ value: o.value, text: o.textContent }))`,
+    );
+  }
   await evaluate(
     cdp,
     page,
@@ -96,6 +110,10 @@ export async function applyOptions(
   await cdp.send("Target.closeTarget", { targetId });
   return { modelsStatus, modelOptions, saveStatus, stored };
 }
+
+// The url given to the built-in engine's requests in the recorded list, so the helpers' "/v1/completions" filters
+// count them like llama-server's.
+export const BUILTIN_COMPLETIONS = "builtin:/v1/completions";
 
 export interface WorkerRequest {
   url: string;
@@ -157,6 +175,114 @@ export async function recordWorkerRequests(
   });
   await cdp.send("Network.enable", {}, worker);
   return requests;
+}
+
+// Records the built-in engine's requests (the service worker's messages to the offscreen document) into requests,
+// with the prompt, temperature, response text and finish_reason, like recordWorkerRequests does for llama-server.
+// The service worker's chrome.runtime.sendMessage is wrapped over CDP (a Runtime binding reports each message);
+// the extension itself is not changed.
+export async function recordBuiltinRequests(
+  cdp: CdpPipe,
+  worker: string,
+  requests: WorkerRequest[],
+): Promise<void> {
+  const byId = new Map<string, WorkerRequest>();
+  cdp.onEvent((msg) => {
+    if (
+      msg.sessionId !== worker ||
+      msg.method !== "Runtime.bindingCalled" ||
+      msg.params.name !== "__btBuiltin"
+    )
+      return;
+    const e = JSON.parse(msg.params.payload);
+    if (e.phase === "sent") {
+      const r: WorkerRequest = {
+        url: BUILTIN_COMPLETIONS,
+        started: e.started,
+        wallTime: e.wallTime,
+        body: {
+          model: "builtin",
+          prompt: e.prompt,
+          temperature: e.temperature,
+        },
+      };
+      byId.set(e.id, r);
+      requests.push(r);
+      return;
+    }
+    const r = byId.get(e.id);
+    if (!r) return;
+    r.finished = e.finished;
+    if (e.res?.ok) {
+      r.responseText = e.res.text.trim();
+      r.finishReason = e.res.finishReason;
+    } else r.failed = e.res?.message ?? e.error;
+  });
+  // The worker may still be starting right after the extension loads.
+  for (let i = 0; i < 40; i++) {
+    if ((await evaluate(cdp, worker, "typeof chrome?.runtime")) === "object")
+      break;
+    await sleep(250);
+  }
+  await cdp.send("Runtime.addBinding", { name: "__btBuiltin" }, worker);
+  await evaluate(
+    cdp,
+    worker,
+    `(() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      const report = (e) => globalThis.__btBuiltin(JSON.stringify(e));
+      chrome.runtime.sendMessage = (msg, ...rest) => {
+        if (msg?.type !== "builtin") return send(msg, ...rest);
+        const id = crypto.randomUUID();
+        report({ id, phase: "sent", started: performance.now() / 1000, wallTime: Date.now() / 1000,
+          prompt: msg.prompt, temperature: msg.temperature });
+        return send(msg, ...rest).then(
+          (res) => (report({ id, phase: "done", finished: performance.now() / 1000, res }), res),
+          (err) => {
+            report({ id, phase: "done", finished: performance.now() / 1000, error: String(err) });
+            throw err;
+          },
+        );
+      };
+    })()`,
+  );
+}
+
+// Requests the extension (its service worker, offscreen document, pages and their workers) sent, from Chrome's net
+// log (--log-net-log=<file>, complete after Chrome closed): url and wall-clock time in ms. Requests of web pages and
+// of Chrome itself have another initiator and are left out.
+// A Chrome that was stopped before it finished the file leaves the events array open; the complete events up to
+// there are read and truncated is true (requests at the very end may be missing).
+export function extensionNetLog(
+  file: string,
+  extensionId: string,
+): { requests: { url: string; time: number }[]; truncated: boolean } {
+  const text = readFileSync(file, "utf8");
+  let log;
+  let truncated = false;
+  try {
+    log = JSON.parse(text);
+  } catch {
+    truncated = true;
+    // Chrome writes one event per line, each ending with "},".
+    log = JSON.parse(`${text.slice(0, text.lastIndexOf("},\n") + 1)}]}`);
+  }
+  const type = log.constants.logEventTypes.URL_REQUEST_START_JOB;
+  const offset = Number(log.constants.timeTickOffset);
+  const origin = `chrome-extension://${extensionId}`;
+  const requests = log.events
+    .filter(
+      (e: { type: number; params?: { url?: string; initiator?: string } }) =>
+        e.type === type &&
+        e.params?.url !== undefined &&
+        e.params.initiator === origin &&
+        !e.params.url.startsWith(`${origin}/`),
+    )
+    .map((e: { time: string; params: { url: string } }) => ({
+      url: e.params.url,
+      time: Number(e.time) + offset,
+    }));
+  return { requests, truncated };
 }
 
 // Largest number of requests in flight at the same time.

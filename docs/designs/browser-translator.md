@@ -1,6 +1,6 @@
 # ブラウザ翻訳拡張（ローカル LLM）基本設計
 
-最終更新: 2026-11-28
+最終更新: 2026-11-29（ブラウザ内の翻訳エンジン（wllama）を追加）
 
 ## 目的と期待する結果
 
@@ -16,6 +16,7 @@ Chrome の翻訳で困っていたのは、文中の `code`、リンク、強調
 - 文中の要素（`code`・リンク・強調）が、日本語として自然な位置に保たれる。
 - `code` の中身や製品名は訳さない。
 - 技術用語（LLM、pi など）を、別分野の意味に取り違えない。
+- llama-server を起動しなくても、拡張だけで使い始められる。動作が重い、または精度が足りないと感じた利用者は、設定で llama-server に切り替えられる。
 
 確認には、[An Indic Voice Agent with CUGA](https://huggingface.co/blog/ibm-research/an-indic-voice-agent-with-cuga) を基準ページとして使う。
 
@@ -23,7 +24,9 @@ Chrome の翻訳で困っていたのは、文中の `code`、リンク、強調
 
 **扱う**
 - Chromium 系ブラウザの拡張機能（Manifest V3）
-- PLaMo 3 Translate（GGUF）を llama-server で動かすローカル翻訳
+- PLaMo 3 Translate（GGUF）を使うローカル翻訳。翻訳エンジンは 2 つ。
+  - 内蔵（既定）: ブラウザ内で wllama（llama.cpp の WebAssembly 版）を使い、0.8B を動かす
+  - ローカル LLM: 利用者が起動した llama-server を使い、0.8B / 2B / 8B から選ぶ
 - 英語から日本語への翻訳
 
 **扱わない**
@@ -31,17 +34,24 @@ Chrome の翻訳で困っていたのは、文中の `code`、リンク、強調
 - 汎用のローカル LLM（Qwen など、PFML3 以外の形式で訳すもの）
 - ローカルファイルと PDF
 - 拡張からの llama-server の起動・管理
+- 内蔵エンジンでの 0.8B 以外のモデル、利用者が指定する GGUF
+- 以前の設定からの移行（利用者がいないため）
 
 ## 全体構成
 
 ```
-llama-server（router モード、利用者が常駐させる）
-  └ PLaMo 3 Translate 0.8B / 2B / 8B（GGUF Q4_K_M）
-        ▲ PFML3 を /v1/completions に送る。モデルは /v1/models から選ぶ
-        │
+【内蔵（既定）】                          【ローカル LLM】
+offscreen document（拡張の隠しページ）     llama-server（router モード、利用者が常駐させる）
+  └ wllama + PLaMo 3 Translate 0.8B          └ PLaMo 3 Translate 0.8B / 2B / 8B（GGUF Q4_K_M）
+    （GGUF Q4_K_M、OPFS に保存）
+        ▲ PFML3 を createCompletion に渡す      ▲ PFML3 を /v1/completions に送る。
+        │  （chrome.runtime のメッセージ）     │  モデルは /v1/models から選ぶ
+        └───────────────┬───────────────────────┘
+                        │
 service worker（拡張の裏方）
-  ・PFML3 のプロンプトを組み立て、送信する（並列か直列か）
-  ・設定（URL、モデル、送り方、表示方法、用語集）を管理する
+  ・PFML3 のプロンプトを組み立て、設定の翻訳エンジンに送る（並列か直列か）
+  ・設定（翻訳エンジン、URL、モデル、送り方、表示方法、用語集）を管理する
+  ・offscreen document を開き、最後の要求から 5 分たったら閉じる（閉じる処理は後続の Work Item）
         ▲ メッセージでやり取り
         │
 content script（タブごと）
@@ -51,6 +61,18 @@ content script（タブごと）
 ```
 
 ## 主要な振る舞い
+
+### 翻訳エンジン
+- 設定の「翻訳エンジン」で、内蔵（既定）か、ローカル LLM（llama-server）かを選ぶ。プロンプト、タグの検証、表示は両方で共通にする。
+- 内蔵のモデルは、公式の `pfnet/plamo-3-translate-0.8b-GGUF` の Q4_K_M に固定する。URL は `main` ではなくコミットを指定し、上流でファイルが差し替わっても挙動を変えない。
+- モデルは、設定画面の「モデルを取得」ボタンで明示的に取得する（約 0.57GB、進捗を表示）。取得したモデルは OPFS（拡張ごとのブラウザ内の保存領域）に保存し、次回からは取得しない。黙ってダウンロードはしない。
+- モデルがない状態で翻訳ボタンを押したら、エラーにせず設定画面を開き、取得を促す。
+- wllama は offscreen document で動かす。service worker の中では Worker や DOM を使えず、寿命も短いため。
+- 内蔵で最初に翻訳したときにモデルを読み込む（`n_ctx: 4096`、`n_threads`・`n_parallel` は wllama の既定）。最後の翻訳の要求（の完了）から 5 分、新しい要求がなければ offscreen document を閉じて、メモリ（0.6GB 強）を解放する（タブの翻訳モードは数えない）。閉じた後の要求は、開き直してモデルを読み込み直す（1 秒前後）。閉じる処理は後続の Work Item で入れる（それまでは、一度開くと拡張が止まるまで閉じない）。
+- wllama は npm の 4.0.0 をパッチを当てずにそのまま使う。manifest の CSP（`content_security_policy.extension_pages`）を `script-src 'self' 'wasm-unsafe-eval'; object-src 'self'` にする（`'wasm-unsafe-eval'` がないと `WebAssembly.compile` が拒否される）。COOP/COEP は入れない（なくてもマルチスレッドが有効）。
+- 権限は `offscreen` と `unlimitedStorage`（保存領域が逼迫したときに、取得したモデルを消されないため。権限の警告は出ない）を足す。`host_permissions` は変えない（HF は拡張の Origin に CORS を返す）。
+- 送り方（並列・直列）の設定は、内蔵でもそのまま使う。wllama は llama-server と同じく、複数の要求をまとめて計算できる（既定 `n_parallel: 4`）。
+- 計算に使う装置は設定「計算に使う装置」で CPU（既定）か WebGPU を選ぶ。WebGPU を選んで使えないときは wllama が CPU で動かす。この設定は後続の Work Item で入れる（それまでは常に CPU、`n_gpu_layers: 0`）。
 
 ### 翻訳の開始と範囲
 - ツールバーのボタンで、そのタブの翻訳モードを切り替える。オフにすると原文に戻す。
@@ -69,7 +91,7 @@ content script（タブごと）
 - タグが合わないときは、1 回だけ訳し直す。それでも合わなければ原文のまま残し、訳せなかったことを示す小さな目印を付ける。
 
 ### PLaMo への送り方
-- 1 リクエストで 1 段落を、PFML3 形式で Completions API に送る。
+- 1 リクエストで 1 段落を、PFML3 形式で送る（ローカル LLM は Completions API、内蔵は wllama の `createCompletion`）。
 - **既定は並列**：前後の段落の原文と、ページの説明を `context` に入れる。
 - **直列も選べる**：直前の段落の原文と訳文を、翻訳履歴として渡す。
 - ページの説明は、`<title>` と `meta description` から自動で作る。
@@ -86,16 +108,24 @@ content script（タブごと）
 - 本文を抜き出して読みやすく表示するリーダー表示がある（[reader-mode.md](reader-mode.md)）。
 
 ### 状態とキャッシュ
-- 保存するキャッシュは持たない。翻訳モードの間だけ、タブのメモリに原文と訳文を持つ。
-- llama-server につながらないときは、その旨を表示する。
+- 訳文を保存するキャッシュは持たない。翻訳モードの間だけ、タブのメモリに原文と訳文を持つ（内蔵エンジンのモデルの保存とは別）。
+- 翻訳エンジンを使えないとき（llama-server につながらない、内蔵のモデルを読み込めない）は、その旨を表示する。
 
 ## 決定と理由
 
 | 決定 | 理由 |
 | --- | --- |
-| ローカルだけで動かす | 費用がかからず、ページの内容を外部に送らない |
+| 翻訳はローカルだけで行う | 費用がかからず、ページの内容を外部に送らない。外部と通信するのは、内蔵エンジンのモデルを取得するときの huggingface.co だけ |
+| 既定は内蔵エンジン、llama-server は選択肢 | サーバーを立てずに使い始められる。品質（2B・8B）や速さが必要な利用者は llama-server に切り替える |
+| 内蔵は wllama を offscreen document で動かす | 拡張だけで llama.cpp と同じ GGUF を動かせる。同じ構成の既存の拡張（Sakutto、PLaMo_translate_ex）がある |
+| wllama は npm の 4.0.0 をパッチなしで使う（版を固定） | offscreen document では `blob:` の Worker が拒否されず、パッチなしで動いた（2026-11-29 の Probe）。改変版（3.8.1）の同梱や自前ビルドより、最新の速さを使えて更新もしやすい |
+| 装置は CPU を既定にし、WebGPU は設定で選ぶ | M1 Pro では CPU（5 スレッド）が WebGPU より 1.5〜2 倍速かった |
+| offscreen document は最後の要求から 5 分で閉じる | タブの翻訳モードを正しく数えるには新しい仕組みが要る（content script は読み込み直しで「オフ」を送らない）。翻訳モードのまま放置してもメモリを返せる |
+| COOP/COEP は入れない | なくても `SharedArrayBuffer` が使え、マルチスレッド（5 スレッド）が有効だった |
+| 内蔵のモデルは設定画面で明示的に取得する | 0.57GB を黙って取得しない。初回は翻訳ボタンから設定画面に案内する |
+| 送り方の設定は両エンジンで共通 | wllama も複数の要求をまとめて計算できるため、特別扱いがいらない |
 | PLaMo 3 Translate に絞る | 翻訳専用で、タグの保持・`context`・`glossary`・文体指定に元から対応している。速く、作る量も最小になる |
-| llama-server（GGUF）を使う | 今回の Mac では oMLX より速く、付属の Python コード（`trust_remote_code`）を実行する必要がない。router モードで、1 つの URL から複数のモデルを選べる |
+| ローカル LLM は llama-server（GGUF）を使う | 今回の Mac では oMLX より速く、付属の Python コード（`trust_remote_code`）を実行する必要がない。router モードで、1 つの URL から複数のモデルを選べる |
 | モデルと送り方を設定で選べるようにする | 速さと品質の兼ね合いが、サイズと送り方で大きく変わる |
 | 既定は「並列 + 前後の原文」 | 並列は直列より 2〜2.6 倍速い。訳語の統一が弱くなる分は、`context` と用語集で補う |
 | 保存するキャッシュは持たない | ローカルで速いので利点が小さく、古い訳が残る問題を避けられる |
@@ -121,6 +151,19 @@ content script（タブごと）
 - 量子化は、公式が標準とする Q4_K_M を使う。
 - 文中の要素の送り方（2026-11-27、基準ページと react.dev/learn 系 4 ページの 177 段落、0.8B / 2B、temperature 0）: 番号付きタグは 166/177（0.8B）・171/177（2B）、本物の HTML タグ（idDup）は両モデルとも 176/177 でタグが合った。番号付きで失敗した段落はすべて idDup で成功した。idDup の失敗は入れ子の 1 段落で、出力の形が崩れた。`& < >` をエンティティにして送った 13 段落は全件エンティティのまま返った。`sup`・`kbd`・`br`・`img`・`span`・カスタム要素などを実際の名前で送った 12 段落も両モデルとも 12/12。
 
+### 内蔵エンジンについて調べたこと（2026-11-28〜29。2026-11-29 に Probe で動かした）
+
+- llama.cpp は 2025-12-28 に PLaMo 3 に対応した（PR #17304）。wllama 4.0.0（2026-11-22）は、それより新しい llama.cpp を使っている。
+- wllama は npm の 3.8.1 と 4.0.0 のどちらでも、`createWorker` が Worker を `blob:` URL で起動する。emscripten のスレッドも `mainScriptUrlOrBlob` に Blob を渡すと `blob:` で起動する。PLaMo_translate_ex は 3.8.1 を改変し、静的ファイルの `llama-cpp-worker.js` から起動している。
+- wllama の中には llama-server と同じサーバー処理がある。`createCompletion` は要求 ID を返し、結果は `get_result` で 1 歩ずつ取り出す。`n_parallel` の既定は 4、`kv_unified` は既定で有効。wasm の呼び出しは一度に 1 つずつ実行される。
+- Sakutto は特定のコミットの wllama を自前でビルドし、`offscreen` と `unlimitedStorage` の権限を使っている。
+- Probe（M1 Pro / 32GB、Chrome 158。証拠は `.pi/verification-evidence/wllama-probe-20261129T013416/`、Git 管理外）:
+  - npm の 4.0.0 は、パッチなしで offscreen document で動いた（`blob:` の Worker は拒否されなかった）。必要なのは CSP の `'wasm-unsafe-eval'` だけ。
+  - COOP/COEP なし（`crossOriginIsolated: false`）でもマルチスレッドが有効（`pthreadPoolSize: 5`）。1 スレッドにすると CPU で 4.4 倍遅い。
+  - モデル（573,126,848 バイト）の取得は 48〜49 秒。`huggingface.co` から `us.aws.cdn.hf.co` にリダイレクトされる。HF は拡張の Origin に CORS を返し、`host_permissions` なしで取得できた。OPFS に保存され、2 回目からは 0.7〜1.4 秒で読み込み、外部への通信は 0。
+  - 基準ページの 105 段落（temperature 0）で、タグ付きの 78 段落はすべての条件でタグが一致した（llama-server も 78/78）。訳文が llama-server と完全に同じだったのは WebGPU で 103/105、CPU で 85〜89/105（違いは語の選び方程度）。
+  - 105 段落の合計: llama-server 17 秒（同時 4）/ 25 秒（直列）、wllama CPU 5 スレッド 76 秒 / 77 秒、WebGPU 115 秒 / 154 秒。内蔵は llama-server より 4 倍ほど遅い。時間の 99.8% は llama.cpp の wasm の計算。
+
 ## 未確認・リスク
 
 | 項目 | 影響 | 確認方法 |
@@ -132,11 +175,24 @@ content script（タブごと）
 | 自動で作ったページの説明の効き目 | 用語の取り違えを防ぐ効果が弱まるかもしれない | タイトルと description だけで、LLM と pi の例を試し直す |
 | 用語集の語形の違い（複数形・大文字小文字）と「訳さない指定」 | 用語集の使い勝手 | 小さな例で試す |
 | メモリ使用量、同時に送る数（4 や 16）の最適値 | 既定値の決め方 | 計測する |
+| ~~PLaMo 3 0.8B が wllama 4.0.0 の offscreen document で読み込め、タグ付きの段落を llama-server と同等に訳せるか~~ | 確認済み（2026-11-29 の Probe）: パッチなしで動き、タグ付きの 78 段落はすべて一致 | - |
+| ~~内蔵の速さ（WebGPU と CPU）、並列（4 本）の効果~~ | 確認済み（同）: M1 Pro では CPU 5 スレッドが WebGPU より 1.5〜2 倍速く、CPU では同時 4 と 1 の合計時間がほぼ同じ。COOP/COEP なしでマルチスレッドが有効 | - |
+| ~~`createWorker` と pthread の差し替えパッチ~~ | 確認済み（同）: パッチは不要になった（パッチなしで動く） | - |
+| ~~モデルの取得に必要な `host_permissions`（HF のリダイレクト先）~~ | 確認済み（同）: `host_permissions` は不要。`unlimitedStorage` は Sakutto と同じく入れる（効果は下の行で未確認） | - |
+| 他の機種での WebGPU と CPU の速さ | GPU が強く CPU が弱い機種では WebGPU が速いかもしれない | 装置の設定で利用者が選ぶ |
+| 保存領域が逼迫したときに OPFS のモデルが残るか（`unlimitedStorage` の効果） | 消されると取得し直しになる | 未確認 |
+| 将来の Chrome で、offscreen document の `blob:` の Worker が拒否される可能性 | 拒否されると内蔵エンジンが動かない | 起きたら、Worker を静的ファイルにするパッチ（Probe で動作確認済み）に戻る |
+| 0.8B の訳の質 | 既定のエンジンの品質。実験では細かい誤訳が 2〜3 か所あった | 実際の利用で、不満があれば llama-server の 2B・8B に切り替えてもらう |
 
 ## 参考
 
 - PLaMo 3 Translate: https://huggingface.co/pfnet/plamo-3-translate-0.8b （PFML3、glossary、context、form、量子化ごとの精度）
 - GGUF 版: https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF （llama-server の起動例）
 - ライセンス: PLaMo Community License（個人・非商用は無料）
+- wllama: https://github.com/ngxson/wllama （4.0.0、`guides/intro-v4.md`、`README-dev.md`）、npm 版のコード https://unpkg.com/@wllama/wllama@4.0.0/esm/index.js
+- 同じ構成の既存の拡張（どちらも MIT）: https://github.com/jammaru/sakutto 、https://github.com/highants/PlaMo_translate_ex （`offscreen.js`、`vendor/wllama`）
+- MV3 で wllama を動かすときの制約（`blob:` の Worker、COOP/COEP）: https://dylanroy.com/i-put-a-language-model-inside-a-chrome-new-tab-page-here-is-what-broke/
+- offscreen document: https://developer.chrome.com/docs/extensions/reference/api/offscreen
+- llama.cpp の PLaMo 3 対応: https://github.com/ggml-org/llama.cpp/pull/17304
 - llama.cpp を PLaMo 0.8B 向けに CPU で高速化した例（Windows x86 向け。今回の Mac には当てはまらない）: https://note.com/eurekachan/n/n6bf0aa78200b
 - 実験に使ったファイル: `/tmp/kba-exp/`、`/tmp/kba-scripts/`、モデルは `/tmp/kba-dl/`、`/tmp/kba-mlx/`（一時的な場所）

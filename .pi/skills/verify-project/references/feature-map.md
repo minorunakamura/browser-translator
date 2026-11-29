@@ -1,17 +1,47 @@
 # Feature Map（browser-translator）
 
-対象: 基準ページでの置き換え翻訳（オン・オフ・原文の吹き出し）と対訳表示、白いページ・暗いページでの吹き出しの色、React のページ（react.dev）での置き換え・対訳、あとから追加された段落（MutationObserver）、SPA の URL 変更での継続、リロードでの終了、llama-server に接続できないときの表示、設定画面（URL・モデル・送り方・表示方法・用語集）とその反映、リーダー表示、リーダーの中の翻訳（翻訳モードとの統合・リーダーの中の吹き出し・接続エラーの通知）。
-対象外（まだ手順がない）: 直列と並列の訳語統一の比較、用語集の語形の違い、react.dev 以外の React のページ、ページが訳文の段落を書き換えたときの訳し直し（react.dev では起きなかった）。訳文の品質の定量評価、Chrome 以外のブラウザ。
+対象: 内蔵エンジン（モデルなしの案内・モデルの取得・offscreen document での翻訳と送信内容・起動し直しての再利用）、基準ページでの置き換え翻訳（オン・オフ・原文の吹き出し）と対訳表示、白いページ・暗いページでの吹き出しの色、React のページ（react.dev）での置き換え・対訳、あとから追加された段落（MutationObserver）、SPA の URL 変更での継続、リロードでの終了、llama-server に接続できないときの表示、設定画面（URL・モデル・送り方・表示方法・用語集）とその反映、リーダー表示、リーダーの中の翻訳（翻訳モードとの統合・リーダーの中の吹き出し・接続エラーの通知）。
+対象外（まだ手順がない）: 内蔵エンジンの読み込み・推論の失敗の通知（意図的に起こす手段がない。コードの確認だけ）、内蔵エンジンの装置（WebGPU）と offscreen document を閉じる処理（後続の Work Item で実装）、直列と並列の訳語統一の比較、用語集の語形の違い、react.dev 以外の React のページ、ページが訳文の段落を書き換えたときの訳し直し（react.dev では起きなかった）。訳文の品質の定量評価、Chrome 以外のブラウザ。
 
 この Map は手順と期待結果だけを持つ。各回の観測結果は `.pi/verification-evidence/<run>/run.md` に書く。
 
+既定の翻訳エンジンは内蔵。「内蔵エンジン」以外の節（ローカル LLM）は、到達方法の最初に設定画面で「ローカル LLM」を選んで URL を保存する（helper は `--server` で行う。`applyOptions` に `url` を渡すとローカル LLM を選ぶ）。
+
+## 内蔵エンジン（モデルなし・モデルの取得・翻訳・送信内容・起動し直し）
+
+- **到達方法**: 新しいプロファイルの Chrome に `dist/` を読み込み、基準ページでツールバーのボタンを押す（モデルがないので設定画面が開く）。設定画面の「モデルを取得」を押す。取得後、同じプロファイルで Chrome を起動し直し、基準ページ・react.dev/learn・リーダーの中で訳す。
+- **前提**: huggingface.co（`*.hf.co`）と外部サイトにアクセスできること。llama-server は不要。
+- **操作**: `caffeinate -i -s timeout 7200 node scripts/verify-builtin.ts <evidenceDir>`（スリープさせない。[SKILL.md](../SKILL.md) の手順 2a）（1 run に 1 回だけ取得する）。外部との通信は、各起動の Chrome の net log（`--log-net-log`）から拡張が起点の要求（service worker・offscreen document・設定画面とそれらの Worker）を取り出して数える（`extensionNetLog`）。プロンプトは service worker の `chrome.runtime.sendMessage` を CDP で包んで記録する（`recordBuiltinRequests`。製品に検証用の API はない）。
+- **期待と観測**（`builtin.json` の `checks`）:
+  - `noModelDefaultEngine`: 新しいプロファイルでは設定が保存されていない（`loadSettings` が既定の `engine: "builtin"` を返す）。
+  - `noModelOpensOptions`: ボタンを押すと `options.html` の target（`chrome://extensions` の上のダイアログ）が開く。
+  - `noModelQuietlyOff`: バッジが空、ページに拡張の目印（通知・⚠ を含む）が 0。
+  - `noRequestsBeforeLocalLlmChosen`: helper が設定画面のラジオで「ローカル LLM」を選ぶまで（ボタンを押す・設定画面を内蔵で開く間）、拡張が起点の通信（net log）が 0（外部にも llama-server にも送らない）。`localLlmRadioOnlyModels`: ラジオで「ローカル LLM」を選んでから「モデルを取得」を押すまでの通信は、保存済みの URL の `/v1/models` だけ（今までどおりのモデルの一覧）。
+  - `optionsSaveIgnoresHiddenUrl`: 設定画面で「ローカル LLM」を選び URL に `abc` を入れてから「内蔵」に戻して保存すると「保存しました」になり、storage は `engine: "builtin"`、url は以前の値（`abc` を保存しない）。
+  - `optionsEngineRows`: 設定画面の初期表示で内蔵の欄だけが見え、状態が「未取得…」でボタンが押せる。ラジオで「ローカル LLM」を選ぶと（保存せずに）URL・モデルの欄だけになる。
+  - `downloadProgress`: 取得中の表示（「取得中… N%（a / bMB）」）の ％ が 3 種類以上で、減らない。`downloadDone`: 「取得済み（573MB）」になり、ボタンが押せない、エラーの表示なし。
+  - `storageAboutModel`: `navigator.storage.estimate()` の使用量の増分が 573MB 以上 700MB 未満。
+  - `downloadOnlyHf`: 取得中の拡張の通信先のホストが `huggingface.co` と `*.hf.co` だけ。
+  - `translateHelperPassed` / `bilingualHelperPassed`: `verify-translate.ts translate`・`bilingual` を `--builtin` で実行して exit 0（「置き換え翻訳」「対訳表示」の checks がすべて true）。
+  - `reactHelperPassed`: `verify-react.ts replace --builtin` が exit 0。`readerHelperPassed`: `verify-reader-translate.ts replace --builtin` が exit 0。どちらも `allRequestsToServer` は「service worker から外への送信がなく、すべて offscreen document へのメッセージ」。
+  - `<name>NoExternal` / `promptsNoExternal`: その起動の間、拡張が起点の外部への通信が 0（翻訳中は外と通信しない）。
+  - `restartNoHf`: 取得の後に起動し直したすべての Chrome で、HF への通信が 0（取得し直さない）。
+  - 送信内容（直列・用語集 `pi = パイ` / `harness = 実行基盤`、続けて並列。`prompts`）:
+    - `promptsSerialOneAtATime`: 直列は offscreen document への要求の重なりがない。
+    - `promptsSerialHistory`: 履歴のある要求があり、履歴はそれより前の要求の入力と、エンジンが返した訳文の 1 組。context に前後の段落がない。
+    - `promptsGlossary`: `harness` を語として含む段落の要求だけに `glossary` の `harness = 実行基盤` があり、`pi` はどこにもない。
+    - `promptsParallelContext`: 並列は同時に 2 つ以上、context に `Previous/Next paragraph` があり、履歴がない。
+    - `promptsSettings`: temperature は 0（訳し直しは 0.3）、どの要求も失敗せず `finish_reason` が `stop` か `length`（分布は `serialFinishReasons`）。
+- **証拠**: `builtin.json`、`builtin-1-{before,page-after-click,options-opened}.png`、`builtin-2-{options-no-model,options-llama-radio,downloading,downloaded}.png`、`builtin-4-{options-serial,serial-glossary,options-parallel,parallel}.png`、`builtin-<name>.log`、`builtin-helpers/`（下位の helper の JSON とスクリーンショット）。
+- **注意**: 取得は 1 分ほどで、HF の負荷を避けるため 1 run に 1 回。内蔵は llama-server より 4 倍ほど遅く、run 全体で 40〜60 分かかる。訳文はモデルの出力なので、用語集の訳語が訳文に入るか（`glossaryApplied`）は内蔵では見ない（0.8B は従わない段落がある）。内蔵の読み込み・推論の失敗の通知（「内蔵の翻訳エンジンを使えません（…）」）は起こす手段がないため、コードの確認と、通知の仕組みはローカル LLM の「接続エラー」で見る。実際のボタンのクリック・取得の進捗の見え方は手動の節。
+
 ## 置き換え翻訳（基準ページ）
 
-- **到達方法**: 一時プロファイルの Chrome に `dist/` を読み込み、https://huggingface.co/blog/ibm-research/an-indic-voice-agent-with-cuga を開いて、ツールバーのボタン（`chrome.action.onClicked`）を押す。もう一度押すとオフ。
+- **到達方法**: 一時プロファイルの Chrome に `dist/` を読み込み、設定画面で「ローカル LLM」を選んで URL を保存し、https://huggingface.co/blog/ibm-research/an-indic-voice-agent-with-cuga を開いて、ツールバーのボタン（`chrome.action.onClicked`）を押す。もう一度押すとオフ。
 - **前提**: 自分のポート（例 127.0.0.1:18080）で自分が起動した llama-server（router モード）が使用可能（[SKILL.md](../SKILL.md) の手順 1〜3）。
 - **操作**: `node scripts/verify-translate.ts translate <evidenceDir> --server=http://127.0.0.1:18080`（設定画面で URL を保存してから、ボタンを CDP の `Extensions.triggerAction` で押す）。
 - **期待と観測**（`translate.json` の `checks` と `observed`）:
-  - `optionsSaved`（`--server` のとき）: 設定画面で保存した URL が `chrome.storage.local` に入った。
+  - `optionsSaved`（`--server` のとき）: 設定画面で保存した `engine: "llama"` と URL が `chrome.storage.local` に入った（`--builtin` のときは `engine: "builtin"`）。
   - `badgeOn`: オンでバッジが `ON`。
   - `articleJapanese`: `.blog-content` の本文の段落（`p`・`li`・見出し。中に段落を持つ `li` を除く）が、訳されたか目印付き（`.blog-content` の外の目印は数えない）で、訳された段落はすべて日本語を含む。
   - `preUnchanged`: `pre` の中身が翻訳前と同じで、日本語も拡張の目印もない。
@@ -29,7 +59,7 @@
 
 ## 吹き出しの色（白いページ・暗いページ）
 
-- **到達方法**: 設定画面で表示方法「置き換え」を保存し、https://react.dev/learn を `prefers-color-scheme: light`（白い背景）と `dark`（暗い背景）で開いてボタンを押し、訳した段落にマウスを乗せる。
+- **到達方法**: 設定画面で「ローカル LLM」と表示方法「置き換え」を保存し、https://react.dev/learn を `prefers-color-scheme: light`（白い背景）と `dark`（暗い背景）で開いてボタンを押し、訳した段落にマウスを乗せる。
 - **前提**: 「置き換え翻訳」と同じ。外部サイト react.dev にアクセスできること。
 - **操作**: `node scripts/verify-bubble-colors.ts <evidenceDir> --server=http://127.0.0.1:18080`。配色は CDP の `Emulation.setEmulatedMedia`（`features: [{ name: "prefers-color-scheme", value }]`）で切り替え、各配色でページを開き直す。マウスは `Input.dispatchMouseEvent` の `mouseMoved` で、`article` の 2 行以上の最初の訳した段落に乗せて 0.9 秒後に撮る。
 - **期待と観測**（`bubble-colors.json`）:
@@ -41,7 +71,7 @@
 
 ## 対訳表示（基準ページ）
 
-- **到達方法**: 設定画面の「表示方法」で「対訳」を選んで保存し、基準ページでボタンを押す。もう一度押すとオフ。
+- **到達方法**: 設定画面で「ローカル LLM」と「表示方法」の「対訳」を選んで保存し、基準ページでボタンを押す。もう一度押すとオフ。
 - **前提**: 「置き換え翻訳」と同じ。
 - **操作**: `node scripts/verify-translate.ts bilingual <evidenceDir> --server=http://127.0.0.1:18080`。
 - **期待と観測**（`bilingual.json` の `checks`）:
@@ -55,7 +85,7 @@
 
 ## React のページ・あとから追加された段落・SPA・リロード
 
-- **到達方法**: 設定画面で表示方法を選んで保存し、https://react.dev/learn でボタンを押す。ページ内のリンク（左のメニューや本文の `/learn/describing-the-ui`）を押して移動する。リロードする。
+- **到達方法**: 設定画面で「ローカル LLM」と表示方法を選んで保存し、https://react.dev/learn でボタンを押す。ページ内のリンク（左のメニューや本文の `/learn/describing-the-ui`）を押して移動する。リロードする。
 - **前提**: 「置き換え翻訳」と同じ。外部サイト react.dev にアクセスできること。
 - **操作**: `node scripts/verify-react.ts replace <evidenceDir> --server=http://127.0.0.1:18080` と `node scripts/verify-react.ts bilingual <evidenceDir> --server=http://127.0.0.1:18080`。送信は service worker のセッションの Network で数える。リンクは CDP の `Input.dispatchMouseEvent` で押す。
 - **期待と観測**（`react-<display>.json` の `checks`）:
@@ -77,7 +107,7 @@
 
 ## 接続エラー
 
-- **到達方法**: 設定の URL に何も listen していない状態で、基準ページでボタンを押す。
+- **到達方法**: 設定画面で「ローカル LLM」を選び、設定の URL に何も listen していない状態で、基準ページでボタンを押す。
 - **前提**: 自分の llama-server を PID で止め、`lsof -iTCP:18080 -sTCP:LISTEN` が空。
 - **操作**: `node scripts/verify-translate.ts unreachable <evidenceDir> --server=http://127.0.0.1:18080`。
 - **期待と観測**（`unreachable.json`）: `optionsSaved`、`noticeShown`（ページ右上に「llama-server に接続できません」と設定の URL を含む通知）、`badgeError`（バッジが `ERR`）。`options.modelsStatus` は設定画面での一覧の取得失敗の表示（「モデルの一覧を取得できません（…）」）。
@@ -85,7 +115,7 @@
 
 ## 設定画面・URL・モデル・直列・用語集
 
-- **到達方法**: `chrome-extension://<id>/options.html`（`chrome://extensions` の「拡張機能のオプション」と同じページ。製品では `chrome://extensions` の上のダイアログで開くが、helper はこのページをタブで直接開く）を開き、URL を入れて「モデルの一覧を取り直す」、モデルを選び、送り方を選び、用語集を書いて「保存」。その後、基準ページでボタンを押す。
+- **到達方法**: `chrome-extension://<id>/options.html`（`chrome://extensions` の「拡張機能のオプション」と同じページ。製品では `chrome://extensions` の上のダイアログで開くが、helper はこのページをタブで直接開く）を開き、「ローカル LLM」を選び、URL を入れて「モデルの一覧を取り直す」、モデルを選び、送り方を選び、用語集を書いて「保存」。その後、基準ページでボタンを押す。
 - **前提**: 自分のポート（例 127.0.0.1:18080）で llama-server（router モード、`/v1/models` に 2 つ以上）が使用可能。
 - **操作**: `node scripts/verify-settings.ts <evidenceDir> http://127.0.0.1:18080`。送信内容は service worker のセッションの `Network.requestWillBeSent` / `loadingFinished`（URL・時刻・本文）と `Network.getResponseBody`（訳文）で観測する。製品コードに観測用の分岐はない。
 - **期待と観測**（`settings.json` の `checks`。`phase1`〜`phase3` に送信数・送信先・モデル・同時送信数・context／履歴の有無）:
@@ -127,7 +157,7 @@
 
 ## リーダーの中の翻訳・吹き出し
 
-- **到達方法**: 設定画面で表示方法を選んで保存し、基準ページか https://react.dev/learn で、ツールバーのボタンで翻訳モードをオンにしてからリーダーを開く（またはリーダーを開いてからバーの「翻訳」かツールバーのボタンでオン）。閉じる・バーの「翻訳」・ツールバーのボタンでオフ。置き換えた段落にマウスを乗せると原文の吹き出し。
+- **到達方法**: 設定画面で「ローカル LLM」と表示方法を選んで保存し、基準ページか https://react.dev/learn で、ツールバーのボタンで翻訳モードをオンにしてからリーダーを開く（またはリーダーを開いてからバーの「翻訳」かツールバーのボタンでオン）。閉じる・バーの「翻訳」・ツールバーのボタンでオフ。置き換えた段落にマウスを乗せると原文の吹き出し。
 - **前提**: 「置き換え翻訳」と同じ（自分のポートの llama-server）。`unreachable` は「接続エラー」と同じく自分の llama-server を止めた後。
 - **操作**: `timeout 900 node scripts/verify-reader-translate.ts <replace|bilingual> <evidenceDir> --server=http://127.0.0.1:18080 [pageUrl]`、`timeout 300 node scripts/verify-reader-translate.ts unreachable <evidenceDir> --server=http://127.0.0.1:18080`。最初の開きはショートカットのキー入力、以降は `toggleReaderTab(tabId)`。ツールバーのボタンは `Extensions.triggerAction`、バーと吹き出しは `Input.dispatchMouseEvent`。送信は service worker のセッションの Network（`recordWorkerRequests`）で数え、`/v1/completions` のプロンプトの最後の `input` を文字にして（タグを除く）段落の原文と照合する。
 - **期待と観測**（`reader-translate-<mode>.json` の `checks` と `observed`）:
@@ -177,7 +207,13 @@
 - **期待**: 吹き出しの文字をドラッグで選んで ⌘C でコピーでき、貼り付けると原文になる（元のページとリーダーの中の両方）。吹き出しの外までドラッグして選択しても吹き出しが消えないことも見る（ヘッドありの Chrome、人が 1 回）。
 - **証拠**: 確認した人・日時・結果を `run.md` に書く。
 
+## 内蔵エンジンの初回（手動）
+
+- **到達方法**: ヘッドありの Chrome を新しいプロファイルで開き（[SKILL.md](../SKILL.md) の手順 2a の手動確認）、`dist/` を読み込んで基準ページを開く。
+- **期待**: ツールバーのボタンを押すと設定画面が開き、バッジは空、ページに通知が出ない。「モデルを取得」を押すと ％ と MB が増え、1 分ほどで「取得済み（573MB）」になる。基準ページでボタンを押すと訳される。
+- **証拠**: 確認した人・日時・結果を `run.md` に書く。
+
 ## 通信先（静的な確認）
 
 - `src/manifest.json` の `host_permissions` が `http://localhost/*` と `http://127.0.0.1/*` だけ。
-- `grep -n "fetch(" src/*.ts dist/*.js` が `background` の `/v1/models` と `/v1/completions`（設定の URL 経由）だけ。設定画面のモデル一覧も `chrome.runtime.sendMessage({ type: "models" })` で background が取る（`options.js` に `fetch(` がない）。
+- `src/` の `fetch(` は `background.ts` の `/v1/models` と `/v1/completions`（設定の URL 経由）だけ。設定画面のモデル一覧も `chrome.runtime.sendMessage({ type: "models" })` で background が取る。`dist/options.js`・`dist/offscreen.js` には wllama の `fetch(`（モデルの取得と `wllama.wasm` の読み込み）がある。外部への通信先は固定のモデル URL（`src/settings.ts` の `BUILTIN_MODEL_URL`）だけで、実際の通信は「内蔵エンジン」の net log の checks で見る。
