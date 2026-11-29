@@ -1,7 +1,13 @@
 // Extension settings, stored in chrome.storage.local and read by the service worker, content script and options page.
 import type { GlossaryEntry } from "./text.ts";
 
+// The built-in engine's only model, pinned to a commit; the options page downloads it and the offscreen document loads it.
+export const BUILTIN_MODEL_URL =
+  "https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF/resolve/7de4409f84a9d70e3a5e87b81e84883d49f77b58/plamo-3-translate-0.8b-Q4_K_M.gguf";
+
 export interface Settings {
+  // builtin: wllama in the offscreen document. llama: the llama-server at url.
+  engine: "builtin" | "llama";
   // llama-server base URL without a trailing "/".
   url: string;
   // "" means the first model of /v1/models.
@@ -13,6 +19,7 @@ export interface Settings {
 }
 
 const DEFAULT_SETTINGS: Settings = {
+  engine: "builtin",
   url: "http://127.0.0.1:8080",
   model: "",
   mode: "parallel",

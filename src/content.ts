@@ -161,7 +161,10 @@ function onPageHide(e: PageTransitionEvent): void {
 interface TranslatorOptions {
   serial: boolean;
   bilingual: boolean;
-  onUnreachable: (message: string) => void;
+  // builtin: the built-in engine failed (its notice text differs from llama-server's).
+  onUnreachable: (message: string, builtin?: boolean) => void;
+  // The built-in engine's model is not downloaded (the service worker opened the options page).
+  onNoModel: () => void;
   // The reader's: its bubble look and the shadow root holding root.
   bubbleLook?: () => BubbleLook;
   shadow?: ShadowRoot;
@@ -263,7 +266,9 @@ function translator(root: HTMLElement, options: TranslatorOptions) {
       // The page changed the paragraph while it was being translated; the change queued it again.
       if (p.source !== source || !p.el.isConnected) return;
       if (!res.ok) {
-        if (res.unreachable) options.onUnreachable(res.message);
+        if (res.unreachable || res.builtinFailed)
+          options.onUnreachable(res.message, res.builtinFailed);
+        else if (res.noModel) options.onNoModel();
         else if (res.truncated) {
           reason = "長すぎて途中で切れました";
           continue; // treated like a tag mismatch: retry once, then keep the original
@@ -457,7 +462,7 @@ function start(serial: boolean, bilingual: boolean): void {
   let notice: HTMLElement | undefined;
   let inReader: ReturnType<typeof translator> | undefined;
 
-  function showConnectionError(message: string): void {
+  function showConnectionError(message: string, builtin = false): void {
     if (failed) return;
     failed = true; // stop sending; the next button press turns the mode off and removes the notice
     page.pause();
@@ -465,7 +470,9 @@ function start(serial: boolean, bilingual: boolean): void {
     status("error");
     globalThis.browserTranslatorReader?.showMode("error");
     notice = noticeElement(
-      `Browser Translator: llama-server に接続できません（${message}）`,
+      builtin
+        ? `Browser Translator: 内蔵の翻訳エンジンを使えません（${message}）`
+        : `Browser Translator: llama-server に接続できません（${message}）`,
     );
     notice.setAttribute(MARK, "inserted");
     // Outside body while the reader is open: a body that makes its own stacking context would keep it under the
@@ -476,10 +483,16 @@ function start(serial: boolean, bilingual: boolean): void {
     ).append(notice);
   }
 
+  // No notice and no ERR: the mode just ends, the options page is where the user gets the model.
+  const turnOffQuietly = () => {
+    if (globalThis.browserTranslatorOff === off) off();
+  };
+
   const page = translator(document.body, {
     serial,
     bilingual,
     onUnreachable: showConnectionError,
+    onNoModel: turnOffQuietly,
   });
 
   function readerOpened(reader: OpenReader): void {
@@ -490,6 +503,7 @@ function start(serial: boolean, bilingual: boolean): void {
       serial,
       bilingual,
       onUnreachable: showConnectionError,
+      onNoModel: turnOffQuietly,
       bubbleLook: reader.bubbleLook,
       shadow: reader.shadow,
     });
@@ -517,7 +531,7 @@ function start(serial: boolean, bilingual: boolean): void {
   };
   addEventListener("pagehide", onPageHide);
 
-  globalThis.browserTranslatorOff = () => {
+  function off(): void {
     page.stop();
     inReader?.stop();
     notice?.remove();
@@ -526,7 +540,8 @@ function start(serial: boolean, bilingual: boolean): void {
     globalThis.browserTranslatorOff = undefined;
     globalThis.browserTranslatorReader?.showMode("off");
     status("off");
-  };
+  }
+  globalThis.browserTranslatorOff = off;
   status("on");
   const reader = globalThis.browserTranslatorReader;
   // Turned on while the reader is open: the page waits until it closes.

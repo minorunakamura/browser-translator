@@ -1,4 +1,5 @@
-// Service worker: toggles translation mode per tab and talks to the local llama-server only.
+// Service worker: toggles translation mode per tab and sends every translation, to the built-in engine (the offscreen
+// document) or to the local llama-server.
 import { loadSettings } from "./settings.ts";
 import {
   type HistoryPair,
@@ -29,9 +30,27 @@ export type ModelsListResponse =
   | { ok: true; models: string[] }
   | { ok: false; message: string };
 export type StatusMessage = { type: "status"; state: "on" | "off" | "error" };
+// unreachable: llama-server cannot be reached. builtinFailed: the built-in engine could not load or run the model.
+// noModel: the built-in engine's model is not downloaded; the options page was opened.
 export type TranslateResponse =
   | { ok: true; text: string }
-  | { ok: false; unreachable: boolean; truncated: boolean; message: string };
+  | {
+      ok: false;
+      unreachable: boolean;
+      builtinFailed: boolean;
+      noModel: boolean;
+      truncated: boolean;
+      message: string;
+    };
+// The service worker asks the offscreen document (wllama) to complete a PFML3 prompt.
+export type BuiltinRequest = {
+  type: "builtin";
+  prompt: string;
+  temperature: number;
+};
+export type BuiltinResponse =
+  | { ok: true; text: string; finishReason: string | null }
+  | { ok: false; noModel: boolean; message: string };
 
 // The output hit max_tokens, so the translation is cut off.
 class TruncatedError extends Error {}
@@ -85,30 +104,91 @@ function firstModel(baseUrl: string): Promise<string> {
   return model;
 }
 
+const failure = (
+  message: string,
+  kind: Partial<
+    Record<"unreachable" | "builtinFailed" | "noModel" | "truncated", boolean>
+  >,
+): TranslateResponse => ({
+  ok: false,
+  unreachable: false,
+  builtinFailed: false,
+  noModel: false,
+  truncated: false,
+  ...kind,
+  message,
+});
+
+// Opened on the first built-in request and kept open; concurrent requests wait for the same check and creation.
+let openingOffscreen: Promise<void> | undefined;
+
+function openOffscreen(): Promise<void> {
+  openingOffscreen ??= (async () => {
+    if (await chrome.offscreen.hasDocument()) return;
+    await chrome.offscreen.createDocument({
+      url: "offscreen.html",
+      reasons: ["WORKERS"],
+      justification: "Runs the built-in translation model (wllama) in workers.",
+    });
+  })().finally(() => {
+    openingOffscreen = undefined;
+  });
+  return openingOffscreen;
+}
+
+// Parallel requests all report the missing model at once; the options page is opened once for them.
+let openingOptions: Promise<void> | undefined;
+
+async function completeBuiltin(
+  prompt: string,
+  temperature: number,
+): Promise<TranslateResponse> {
+  try {
+    await openOffscreen();
+    const req: BuiltinRequest = { type: "builtin", prompt, temperature };
+    const res: BuiltinResponse = await chrome.runtime.sendMessage(req);
+    if (res.ok)
+      return res.finishReason === "length"
+        ? failure("output reached max_tokens", { truncated: true })
+        : { ok: true, text: res.text.trim() };
+    if (res.noModel) {
+      openingOptions ??= chrome.runtime.openOptionsPage().finally(() => {
+        openingOptions = undefined;
+      });
+      await openingOptions;
+      return failure(res.message, { noModel: true });
+    }
+    return failure(res.message, { builtinFailed: true });
+  } catch (e) {
+    return failure(e instanceof Error ? e.message : String(e), {
+      builtinFailed: true,
+    });
+  }
+}
+
 async function translate(req: TranslateRequest): Promise<TranslateResponse> {
   const settings = await loadSettings();
+  const prompt = buildPfml3Prompt(req.source, req.context, {
+    history: req.history ? [req.history] : [],
+    glossary: matchGlossary(req.source, settings.glossary),
+  });
+  // A retry at temperature 0 would return the same text, so the retry samples a little.
+  const temperature = req.retry ? 0.3 : 0;
+  if (settings.engine === "builtin")
+    return completeBuiltin(prompt, temperature);
   try {
     const model = settings.model || (await firstModel(settings.url));
-    const prompt = buildPfml3Prompt(req.source, req.context, {
-      history: req.history ? [req.history] : [],
-      glossary: matchGlossary(req.source, settings.glossary),
-    });
-    // A retry at temperature 0 would return the same text, so the retry samples a little.
-    const text = await complete(
-      settings.url,
-      model,
-      prompt,
-      req.retry ? 0.3 : 0,
-    );
+    const text = await complete(settings.url, model, prompt, temperature);
     return { ok: true, text };
   } catch (e) {
     // fetch rejects with TypeError when the server cannot be reached at all.
-    return {
-      ok: false,
-      unreachable: e instanceof TypeError,
-      truncated: e instanceof TruncatedError,
-      message: `${settings.url}: ${e instanceof Error ? e.message : String(e)}`,
-    };
+    return failure(
+      `${settings.url}: ${e instanceof Error ? e.message : String(e)}`,
+      {
+        unreachable: e instanceof TypeError,
+        truncated: e instanceof TruncatedError,
+      },
+    );
   }
 }
 

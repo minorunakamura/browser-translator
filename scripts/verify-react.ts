@@ -2,6 +2,8 @@
 // Observes whether React puts the original text back or breaks the page, paragraphs the page adds later,
 // an in-page link (SPA URL change without a reload) and a reload.
 // Usage: node scripts/verify-react.ts <replace|bilingual> <evidenceDir> --server=<url> [pageUrl] [--link=<path>]
+//        or with --builtin instead of --server (the built-in engine; its model must be in --profile already)
+//        [--profile=<dir>] [--net-log=<file>] (as in scripts/verify-translate.ts)
 //   --server: llama-server URL saved on the options page first (a port you own, e.g. http://127.0.0.1:18080).
 //   --link:   href of the in-page link that is clicked for the SPA move (default /learn/describing-the-ui).
 // Run `pnpm run build` first so dist/ is up to date.
@@ -18,6 +20,8 @@ import {
 import {
   applyOptions,
   pfml3Elements,
+  BUILTIN_COMPLETIONS,
+  recordBuiltinRequests,
   recordWorkerRequests,
 } from "./extension.ts";
 
@@ -26,6 +30,9 @@ const args = process.argv.slice(2);
 const option = (name: string) =>
   args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 const serverUrl = option("server");
+const builtin = args.includes("--builtin");
+const profile = option("profile");
+const netLog = option("net-log");
 const linkPath = option("link") ?? "/learn/describing-the-ui";
 const [display, evidenceDir, pageUrl = REACT_PAGE] = args.filter(
   (a) => !a.startsWith("--"),
@@ -33,10 +40,10 @@ const [display, evidenceDir, pageUrl = REACT_PAGE] = args.filter(
 if (
   (display !== "replace" && display !== "bilingual") ||
   !evidenceDir ||
-  !serverUrl
+  (!serverUrl && !builtin)
 ) {
   console.error(
-    "usage: node scripts/verify-react.ts <replace|bilingual> <evidenceDir> --server=<url> [pageUrl] [--link=<path>]",
+    "usage: node scripts/verify-react.ts <replace|bilingual> <evidenceDir> <--server=<url>|--builtin> [pageUrl] [--link=<path>] [--profile=<dir>] [--net-log=<file>]",
   );
   process.exit(2);
 }
@@ -121,12 +128,19 @@ interface Observation {
 const ADDED_TEXT =
   "This paragraph was added by the page after translation mode was turned on.";
 
-const chrome = launchChrome({ extraArgs: ["--window-size=1280,1000"] });
+const chrome = launchChrome({
+  extraArgs: [
+    "--window-size=1280,1000",
+    ...(netLog ? [`--log-net-log=${netLog}`] : []),
+  ],
+  keptUserDataDir: profile,
+});
 const record: Record<string, unknown> = {
   display,
   pageUrl,
   linkPath,
   serverUrl,
+  engine: builtin ? "builtin" : "llama",
   extensionPath,
   startedAt: new Date().toISOString(),
 };
@@ -140,6 +154,7 @@ try {
   );
   record.extensionId = extensionId;
   const requests = await recordWorkerRequests(cdp, sw);
+  if (builtin) await recordBuiltinRequests(cdp, sw, requests);
   const options = await applyOptions(cdp, extensionId, sw, {
     url: serverUrl,
     screenshot: join(evidenceDir, `react-${display}-options.png`),
@@ -147,7 +162,10 @@ try {
   });
   record.options = { saveStatus: options.saveStatus, stored: options.stored };
   checks.optionsSaved =
-    options.stored.url === serverUrl && options.stored.display === display;
+    (builtin
+      ? options.stored.engine === "builtin"
+      : options.stored.engine === "llama" &&
+        options.stored.url === serverUrl) && options.stored.display === display;
 
   const { targetId }: { targetId: string } = await cdp.send(
     "Target.createTarget",
@@ -537,10 +555,13 @@ try {
   record.errorsAfterTranslation = pageErrors.filter(
     (e) => e.at !== "load",
   ).length;
-  checks.allRequestsToServer = requests.every(
-    (r) =>
-      r.url.startsWith(`${serverUrl}/`) ||
-      r.url === "http://127.0.0.1:8080/v1/models",
+  // The built-in engine: no request leaves the service worker, every recorded one is a message to the offscreen
+  // document.
+  checks.allRequestsToServer = requests.every((r) =>
+    builtin
+      ? r.url === BUILTIN_COMPLETIONS
+      : r.url.startsWith(`${serverUrl}/`) ||
+        r.url === "http://127.0.0.1:8080/v1/models",
   );
 } catch (e) {
   record.error = String(e instanceof Error ? e.stack || e : e);

@@ -37,14 +37,22 @@ export interface LaunchedChrome {
 export const sleep = (ms: number) =>
   new Promise<void>((r) => setTimeout(r, ms));
 
+// keptUserDataDir: a profile the caller made and removes itself (kept across launches, e.g. the downloaded model in
+// OPFS); otherwise a new temporary profile is made and removed on close.
 export function launchChrome({
   chromePath = CHROME_PATH,
   extraArgs = [],
+  keptUserDataDir,
 }: {
   chromePath?: string;
   extraArgs?: string[];
+  keptUserDataDir?: string;
 } = {}): LaunchedChrome {
-  const userDataDir = mkdtempSync(join(tmpdir(), "bt-chrome-"));
+  const userDataDir =
+    keptUserDataDir ?? mkdtempSync(join(tmpdir(), "bt-chrome-"));
+  const removeProfile = () => {
+    if (!keptUserDataDir) rmSync(userDataDir, { recursive: true, force: true });
+  };
   const args = [
     `--user-data-dir=${userDataDir}`,
     "--remote-debugging-pipe",
@@ -63,7 +71,7 @@ export function launchChrome({
   const [, , , commandPipe, eventPipe] = proc.stdio;
   if (!(commandPipe instanceof Writable) || !(eventPipe instanceof Readable)) {
     proc.kill("SIGKILL");
-    rmSync(userDataDir, { recursive: true, force: true });
+    removeProfile();
     throw new Error("chrome debugging pipes (fd 3/4) are not available");
   }
   const cdp = new CdpPipe(commandPipe, eventPipe);
@@ -77,7 +85,7 @@ export function launchChrome({
     await Promise.race([exited, sleep(5000)]);
     if (proc.exitCode === null && proc.signalCode === null)
       proc.kill("SIGKILL");
-    rmSync(userDataDir, { recursive: true, force: true });
+    removeProfile();
   }
   return { proc, cdp, userDataDir, stderr, close };
 }

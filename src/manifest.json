@@ -2,9 +2,19 @@
   "manifest_version": 3,
   "name": "Browser Translator",
   "version": "0.1.0",
-  "description": "Translate web pages with a local llama-server (PLaMo 3 Translate).",
-  "permissions": ["activeTab", "contextMenus", "scripting", "storage"],
+  "description": "Translate web pages with PLaMo 3 Translate, built in (wllama) or on a local llama-server.",
+  "permissions": [
+    "activeTab",
+    "contextMenus",
+    "offscreen",
+    "scripting",
+    "storage",
+    "unlimitedStorage"
+  ],
   "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
   "background": {
     "service_worker": "background.js"
   },
