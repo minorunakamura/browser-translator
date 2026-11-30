@@ -132,6 +132,24 @@ function checkTags(text: string, elements: TagMap): string[] {
   return problems;
 }
 
+// Whether a paragraph is worth sending, from its text outside code (whitespace collapsed): it needs English letters,
+// and one upper-case word (an abbreviation or identifier such as HTTPS, DELETE, X-FORWARDED-FOR) is left as it is.
+export const hasTextToTranslate = (outsideCode: string): boolean =>
+  /[A-Za-z]/.test(outsideCode) && !/^[A-Z0-9_-]+$/.test(outsideCode);
+
+// Whether a link's text is one word that its href contains (a file or article name such as
+// 28-sandbox-per-conversation -> .../28-sandbox-per-conversation.ts), ignoring case, with the href percent-decoded.
+export function isNameInHref(name: string, href: string): boolean {
+  if (name === "" || /\s/.test(name)) return false;
+  let decoded = href;
+  try {
+    decoded = decodeURIComponent(href);
+  } catch {
+    // not valid percent-encoding: compared as it is
+  }
+  return decoded.toLowerCase().includes(name.toLowerCase());
+}
+
 const T = "<|plamo:tag|>";
 export const PLAMO_STOP = ["<|plamo:tag|>", "<|plamo:bos|>"];
 

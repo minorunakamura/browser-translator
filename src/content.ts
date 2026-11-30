@@ -17,6 +17,8 @@ import {
   type InlineNode,
   type RestoredNode,
   buildParallelContext,
+  hasTextToTranslate,
+  isNameInHref,
   restoreTags,
   toTagged,
   toPlain,
@@ -24,9 +26,15 @@ import {
 
 const MARK = "data-browser-translator";
 const PARALLEL_REQUESTS = 4;
-const PARAGRAPHS = "p, li, h1, h2, h3, h4, h5, h6";
+const PARAGRAPHS = "p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, figcaption";
+// The bilingual display leaves table cells alone: a translation under each cell about doubles the table's height.
+const BILINGUAL_PARAGRAPHS =
+  "p, li, h1, h2, h3, h4, h5, h6, dt, dd, figcaption";
+// Cells whose only content is a link named like its target (a file or article name) are not sent.
+const CELLS = "td, th, dt, dd, figcaption";
 // shortcut: a paragraph that contains another block is skipped (its inner blocks are translated);
 // text directly inside such an li stays English. Upgrade if real pages need it.
+// The same for both displays: a td or th is always inside a table, which is a block here.
 const NESTED_BLOCKS = `${PARAGRAPHS}, pre, ul, ol, div, table, blockquote`;
 
 // A paragraph seen during translation mode, kept in memory until the mode ends.
@@ -72,26 +80,78 @@ const INSERTED = `[${MARK}="inserted"]`;
 const isInserted = (node: Node) =>
   node instanceof Element && node.getAttribute(MARK) === "inserted";
 
-// Text of el without the elements the extension inserted, whitespace collapsed.
-function textOf(el: Element): string {
+// Text of el without the elements the extension inserted (and without code elements when outsideCode),
+// whitespace collapsed.
+function textOf(el: Element, outsideCode = false): string {
   let text = "";
   for (const child of el.childNodes) {
     if (child.nodeType === Node.TEXT_NODE) text += child.textContent ?? "";
-    else if (child instanceof Element && !isInserted(child))
-      text += textOf(child);
+    else if (
+      child instanceof Element &&
+      !isInserted(child) &&
+      !(outsideCode && child.localName === "code")
+    )
+      text += textOf(child, outsideCode);
   }
   return text.replace(/\s+/g, " ").trim();
 }
 
-// A paragraph with English text and no non-empty block inside, outside code and outside the extension's marks
-// (a translated paragraph carries the mark itself, so only marked ancestors exclude).
+// A cell whose only content is one link whose one-word text its href contains (e.g. a file name).
+function isNamedLinkCell(el: HTMLElement): boolean {
+  if (!el.matches(CELLS)) return false;
+  const children = [...el.childNodes].filter((c) =>
+    c.nodeType === Node.TEXT_NODE
+      ? /\S/.test(c.textContent ?? "")
+      : c instanceof Element && !isInserted(c),
+  );
+  const [link] = children;
+  return (
+    children.length === 1 &&
+    link instanceof HTMLAnchorElement &&
+    isNameInHref(textOf(link), link.getAttribute("href") ?? "")
+  );
+}
+
+// A td or th holding a line of code laid out in a table (a gist, an old GitHub diff): every text node with English
+// letters outside code (and outside the extension's inserted elements) is in an element whose computed style keeps
+// whitespace (white-space: pre / pre-wrap / break-spaces). Not applied to other paragraphs: chat and comment text
+// is often pre-wrap.
+function isCodeRowCell(el: HTMLElement): boolean {
+  if (!el.matches("td, th")) return false;
+  const parents: Element[] = [];
+  const walk = (node: Element): void => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        if (/[A-Za-z]/.test(child.textContent ?? "")) parents.push(node);
+      } else if (
+        child instanceof Element &&
+        !isInserted(child) &&
+        child.localName !== "code"
+      )
+        walk(child);
+    }
+  };
+  walk(el);
+  return (
+    parents.length > 0 &&
+    parents.every((p) => {
+      const collapse = getComputedStyle(p).whiteSpaceCollapse;
+      return collapse === "preserve" || collapse === "break-spaces";
+    })
+  );
+}
+
+// A paragraph worth sending (src/text.ts hasTextToTranslate) with no non-empty block inside, outside code and
+// outside the extension's marks (a translated paragraph carries the mark itself, so only marked ancestors exclude).
 function isParagraph(el: HTMLElement): boolean {
   return (
     !el.parentElement?.closest(`pre, code, [${MARK}]`) &&
     ![...el.querySelectorAll(NESTED_BLOCKS)].some(
       (b) => !b.closest(INSERTED) && /\S/.test(b.textContent ?? ""),
     ) &&
-    /[A-Za-z]/.test(textOf(el))
+    hasTextToTranslate(textOf(el, true)) &&
+    !isNamedLinkCell(el) &&
+    !isCodeRowCell(el)
   );
 }
 
@@ -134,7 +194,10 @@ function toDom(
 
 // Paragraphs (or their ancestors) that a batch of page mutations touched. Changes inside the extension's
 // inserted elements are not looked at.
-function touchedParagraphs(records: MutationRecord[]): Set<HTMLElement> {
+function touchedParagraphs(
+  records: MutationRecord[],
+  paragraphSelector: string,
+): Set<HTMLElement> {
   const found = new Set<HTMLElement>();
   const add = (el: Element | null) => {
     if (el instanceof HTMLElement) found.add(el);
@@ -143,11 +206,11 @@ function touchedParagraphs(records: MutationRecord[]): Set<HTMLElement> {
     const target =
       r.target instanceof Element ? r.target : r.target.parentElement;
     if (!target?.isConnected || target.closest(INSERTED)) continue;
-    add(target.closest(PARAGRAPHS));
+    add(target.closest(paragraphSelector));
     for (const node of r.addedNodes) {
       if (!(node instanceof Element) || isInserted(node)) continue;
-      for (const el of node.querySelectorAll(PARAGRAPHS)) add(el);
-      add(node.closest(PARAGRAPHS));
+      for (const el of node.querySelectorAll(paragraphSelector)) add(el);
+      add(node.closest(paragraphSelector));
     }
   }
   return found;
@@ -176,6 +239,7 @@ interface TranslatorOptions {
 // translated yet and what the page added or changed meanwhile; stop() also restores the original DOM.
 function translator(root: HTMLElement, options: TranslatorOptions) {
   const { serial, bilingual } = options;
+  const paragraphSelector = bilingual ? BILINGUAL_PARAGRAPHS : PARAGRAPHS;
   let running = false;
   // Bumped by pause(): a response to a request sent before is dropped (its paragraph was queued again).
   let generation = 0;
@@ -400,7 +464,7 @@ function translator(root: HTMLElement, options: TranslatorOptions) {
   // Paragraphs added or changed by the page (an SPA keeps the same document, so its new pages arrive here too).
   const mutations = new MutationObserver((records) => {
     if (!running) return;
-    collect(touchedParagraphs(records));
+    collect(touchedParagraphs(records, paragraphSelector));
     // Not left to the IntersectionObserver: it reports only when the page renders (not in a hidden tab).
     startWorkers();
   });
@@ -440,7 +504,7 @@ function translator(root: HTMLElement, options: TranslatorOptions) {
   function resume(): void {
     if (running) return;
     running = true;
-    collect(root.querySelectorAll<HTMLElement>(PARAGRAPHS));
+    collect(root.querySelectorAll<HTMLElement>(paragraphSelector));
     for (const p of paragraphs) intersection.observe(p.el);
     mutations.observe(root, {
       childList: true,

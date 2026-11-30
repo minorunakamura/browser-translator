@@ -2,6 +2,8 @@ import { describe, expect, test } from "vitest";
 import {
   type InlineElement,
   type InlineNode,
+  hasTextToTranslate,
+  isNameInHref,
   restoreTags,
   toTagged,
   toPlain,
@@ -178,6 +180,49 @@ describe("restoreTags", () => {
       ok: false,
       problems,
     });
+  });
+});
+
+describe("hasTextToTranslate", () => {
+  test.each([
+    "Nothing is persisted.",
+    "Centimeters",
+    "Yes",
+    "HTML basics (study …)",
+    "thisArg Optional",
+  ])("sends %j", (outsideCode) => {
+    expect(hasTextToTranslate(outsideCode)).toBe(true);
+  });
+
+  test.each(["", "✅", "DELETE", "HTTPS", "X-FORWARDED-FOR"])(
+    "does not send %j: no letters, or one upper-case word",
+    (outsideCode) => {
+      expect(hasTextToTranslate(outsideCode)).toBe(false);
+    },
+  );
+});
+
+describe("isNameInHref", () => {
+  test.each([
+    [
+      "28-sandbox-per-conversation",
+      "/earendil-works/pi/blob/main/packages/durable/test/examples/28-sandbox-per-conversation.ts",
+    ],
+    ["Proprietary", "https://en.wikipedia.org/wiki/Proprietary_software"],
+    ["Café", "https://example.com/wiki/Caf%C3%A9"],
+  ])("finds the one-word link text %j in %j, ignoring case", (name, href) => {
+    expect(isNameInHref(name, href)).toBe(true);
+  });
+
+  test.each([
+    ["Request methods", "https://en.wikipedia.org/wiki/Request_methods"],
+    ["Blink-based", "https://en.wikipedia.org/wiki/Blink_(browser_engine)"],
+  ])("does not match %j with %j", (name, href) => {
+    expect(isNameInHref(name, href)).toBe(false);
+  });
+
+  test("compares the raw href when it is not valid percent-encoding", () => {
+    expect(isNameInHref("100%", "https://example.com/100%")).toBe(true);
   });
 });
 

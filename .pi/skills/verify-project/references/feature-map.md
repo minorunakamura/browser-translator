@@ -1,7 +1,7 @@
 # Feature Map（browser-translator）
 
-対象: 内蔵エンジン（モデルなしの案内・モデルの取得・offscreen document での翻訳と送信内容・起動し直しての再利用・計算に使う装置・offscreen document を閉じて開き直す）、基準ページでの置き換え翻訳（オン・オフ・原文の吹き出し）と対訳表示、白いページ・暗いページでの吹き出しの色、React のページ（react.dev）での置き換え・対訳、あとから追加された段落（MutationObserver）、SPA の URL 変更での継続、リロードでの終了、llama-server に接続できないときの表示、設定画面（URL・モデル・送り方・表示方法・用語集）とその反映、リーダー表示、リーダーの中の翻訳（翻訳モードとの統合・リーダーの中の吹き出し・接続エラーの通知）。
-対象外（まだ手順がない）: 内蔵エンジンの読み込み・推論の失敗の通知（意図的に起こす手段がない。コードの確認だけ）、直列と並列の訳語統一の比較、用語集の語形の違い、react.dev 以外の React のページ、ページが訳文の段落を書き換えたときの訳し直し（react.dev では起きなかった）。訳文の品質の定量評価、Chrome 以外のブラウザ。
+対象: 内蔵エンジン（モデルなしの案内・モデルの取得・offscreen document での翻訳と送信内容・起動し直しての再利用・計算に使う装置・offscreen document を閉じて開き直す）、基準ページでの置き換え翻訳（オン・オフ・原文の吹き出し）と対訳表示、白いページ・暗いページでの吹き出しの色、React のページ（react.dev）での置き換え・対訳、あとから追加された段落（MutationObserver）、SPA の URL 変更での継続、リロードでの終了、llama-server に接続できないときの表示、設定画面（URL・モデル・送り方・表示方法・用語集）とその反映、リーダー表示、リーダーの中の翻訳（翻訳モードとの統合・リーダーの中の吹き出し・接続エラーの通知）、表のセル・定義リスト・図のキャプション（対象の追加・送らない段落・表で並べたコードの行・対訳表示で表を外す）。
+対象外（まだ手順がない）: 内蔵エンジンの読み込み・推論の失敗の通知（意図的に起こす手段がない。コードの確認だけ）、直列と並列の訳語統一の比較、用語集の語形の違い、react.dev 以外の React のページ、ページが訳文の段落を書き換えたときの訳し直し（react.dev では起きなかった）、リーダーの中で表で並べたコードの行（3b）を送らないか（Readability が `style` を外すので、リーダーの中では空白を保つ指定が残らず効かない可能性がある。未確認）。訳文の品質の定量評価、Chrome 以外のブラウザ。
 
 この Map は手順と期待結果だけを持つ。各回の観測結果は `.pi/verification-evidence/<run>/run.md` に書く。
 
@@ -199,6 +199,26 @@
   - `allRequestsToServer`: 送信は設定の URL か、設定画面を開いたときの既定 URL の `/v1/models` だけ。
 - **証拠**: `reader-translate-<mode>.json`、`reader-translate-<mode>-{options,0-before,1-off-open}.png`、`replace`/`bilingual` は `-2-reader-translated.png`・`-5-closed-page.png`・`-6-bar-off.png`・`-7-toolbar-on.png`、`replace` は `-3-bubble-{black,sepia,white,white-mincho}.png`・`-4-bubble-above.png`・`-5b-page-bubble-shadow.png`・`-5c-hover-then-open.png`、`unreachable` は `-2-error.png`。
 - **注意**: 送信の照合は文字の一致なので、同じ文字の段落がページとリーダーの両方にあると区別できない（開いている間の送信がページ向けでないことは、足した段落が送られないことと訳済みの数が変わらないことでも見る）。開く前に送った応答は捨てられ、閉じた後に送り直される。吹き出しの文字の選択とコピーは手動の節。対訳では吹き出しを出さない。
+
+## 表・定義リスト・図のキャプション
+
+- **到達方法**: 設定画面で「ローカル LLM」と「表示方法」（置き換え・対訳）を選んで保存し、表・定義リスト・図のキャプションのあるページでボタンを押す。もう一度押すとオフ。
+- **前提**: 外部サイト（https://github.com/earendil-works/pi/tree/main/packages/durable 、https://developer.mozilla.org/en-US/docs/Web/JavaScript/Guide/Equality_comparisons_and_sameness 、https://en.wikipedia.org/wiki/HTTP 、gist https://gist.github.com/mbostock/1353700 、GitHub の古い diff 表示 https://github.com/d3/d3-array/pull/250/files ）にアクセスできること。自分のポートの llama-server が使用可能なこと。
+- **操作**: `node scripts/verify-tables.ts replace <evidenceDir> --server=http://127.0.0.1:18080` と `bilingual`。5 ページを 1 つの Chrome で順に開き、`triggerAction` でオンにして、ページの終わりまでスクロールし送信が 8 秒止まるまで待ち、オフにする。1 回 5〜8 分（0.8B）。
+- **期待と観測**（各セルの `codeRow` は、ページの中で計算済みスタイルから求めた「表で並べたコードの行か」（`td`・`th` だけ。`code` と拡張の差し込みの外にある英字のテキストがすべて `white-space-collapse` が `preserve` か `break-spaces` の要素の中）。`tables-<display>.json` の `checks`。名前は `<ページ>.<check>`。外部ページの内容が変わって対象のセルがないときは `null`（対象なし）で、`notApplicable` に並ぶ。`null` は成功に数えない）:
+  - `optionsSaved`: `chrome.storage.local` に URL と表示方法。各ページの `badgeOn`・`cellCountUnchanged`。
+  - `durable.notesJapanese`（置き換え）: README の表の `Notes`・`Shows` の列の英文のセルが、目印 `translated` 付きの日本語になり ⚠ がない。
+  - `durable.fileLinkCellsNotSent`: `Example` の列のファイル名のリンクだけのセル（`13-chat`〜`47-fit-images`）が送信の原文になく、文字・目印・差し込みとも翻訳前のまま。
+  - `mdn.codeOnlyCellsNotSent`: 文字がすべて `code` の中のセル（`null`・`✅ true` など）が送られず、翻訳前のまま。
+  - `wikipedia.upperWordsNotSent`: 大文字だけの1語の `dt`・`th`（`DELETE`・`CONNECT` など。両方がないときは `null`）が送られず、翻訳前のまま。
+  - `durable` / `mdn` / `wikipedia` の `checkedCellsNotCodeRows`: 上の check が見た `td`・`th` が `codeRow` でない。
+  - `wikipedia.dtTranslated`: 文の `dt`（中にブロックがなく、空白と小文字の英字を含むもの）が訳される。
+  - `gist.codeRowCellsNotSent` / `diff.codeRowCellsNotSent`（置き換え）: `codeRow` のセル（コードの行）が1つも送られず、翻訳前のまま。各ページの `codeRowCells` に当たったセルの数と送った数。
+  - `wikipedia.requestMethodsTranslated` / `yesNoTranslated`（置き換え）: リンクの見出し `Request methods` と `Yes`/`No` のセルが日本語になる。`timBernersLeeTranslated` / `figcaptionsTranslated` / `ddTranslated`: `figcaption`（`Tim Berners-Lee` を含む）と `dd` が訳される（対訳では差し込んだ `lang="ja"` の要素に日本語）。
+  - `bilingualTableCellsUntouched`（対訳、各ページ）: `td`・`th` に訳文・⚠・目印がない。
+  - `offRestoresCells` / `offBadgeCleared`: オフで全セルの `outerHTML` が翻訳前と一致し、ページの目印 0、バッジが空。
+- **証拠**: `tables-<display>.json`（各ページの `cells` に前後の文字・目印・差し込み・⚠・送ったか、`sent` に送信の原文と応答）、`tables-<display>-options.png`、`tables-<display>-<page>-table<n>.png`（check が見た表の範囲を切り出したもの。高さは 4000px まで）。スクリーンショットで、置き換えでは説明の列が日本語でファイル名が英語のまま、対訳では表に訳文がないことを目で確かめる。
+- **注意**: 外部ページなので、セルの内容・数は変わりうる。訳文の文言・品質は見ない。送ったかどうかは、送信の原文と、セルから `src/text.ts` の `toTagged`（タグ付き）・`toPlain`（文字だけ）で作った形の一致で見る。セルの中の `<p>` は（セルではなく）段落として訳されるので、そのセルは `hasBlock` で、セルの check からは外す。gist と古い diff は置き換えで確かめる（対訳ではもともと `td`・`th` を訳さない）。
 
 ## ツールバーのボタンの実クリック（手動）
 
