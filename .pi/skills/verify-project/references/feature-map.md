@@ -220,6 +220,28 @@
 - **証拠**: `tables-<display>.json`（各ページの `cells` に前後の文字・目印・差し込み・⚠・送ったか、`sent` に送信の原文と応答）、`tables-<display>-options.png`、`tables-<display>-<page>-table<n>.png`（check が見た表の範囲を切り出したもの。高さは 4000px まで）。スクリーンショットで、置き換えでは説明の列が日本語でファイル名が英語のまま、対訳では表に訳文がないことを目で確かめる。
 - **注意**: 外部ページなので、セルの内容・数は変わりうる。訳文の文言・品質は見ない。送ったかどうかは、送信の原文と、セルから `src/text.ts` の `toTagged`（タグ付き）・`toPlain`（文字だけ）で作った形の一致で見る。セルの中の `<p>` は（セルではなく）段落として訳されるので、そのセルは `hasBlock` で、セルの check からは外す。gist と古い diff は置き換えで確かめる（対訳ではもともと `td`・`th` を訳さない）。
 
+## Draft.js の記事・入力欄
+
+- **到達方法**: 設定画面で「ローカル LLM」と「表示方法」（置き換え・対訳）を選んで保存し、Draft.js で書かれた記事のページでボタンを押す。もう一度押すとオフ。
+- **前提**: `test/fixtures/draftjs-article.html`（ログインした X の記事の DOM の形を写したもの。読み取り専用の Draft.js（`div[data-testid="longformRichTextComponent"][contenteditable="false"]`）の中に、外側が `div`・`h2`・`li` の `data-block` とその中の `.public-DraftStyleDefault-block`、リンクを包む `div.css-g5y9jx > a` の段落 2 つ、画像だけの `section`。その下にポストの入力欄の Draft.js（`contenteditable="true"`）と、`contenteditable="true"` の `div` の中の `<p>`）。helper が Node の `http` で 127.0.0.1 の空いたポートから配り、終了時に閉じる。自分のポートの llama-server が使用可能なこと。
+- **操作**: `node scripts/verify-draftjs.ts replace <evidenceDir> --server=http://127.0.0.1:18080` と `bilingual`。fixture を開き、`triggerAction` でオンにして送信が 8 秒止まるまで待ち、オフにする。1 回 30 秒ほど（0.8B）。
+- **期待と観測**（`draftjs-<display>.json` の `checks`。送ったかどうかは、送信の原文と `src/text.ts` の `toTagged`（タグ付き）・`toPlain`（文字だけ）で作った形の一致で見る）:
+  - `optionsSaved`・`badgeOn`・`blockCountUnchanged`・`articleHasDivH2LiBlocks`（記事に外側が `div`・`h2`・`li` のブロックがある）。
+  - `articleBlocksSentOnce`: 英字を含む記事のブロックがそれぞれ 1 回だけ（タグ付きの最初の送信が 1 回）送られる。`onlyArticleBlocksSent`: 送信はすべて記事のブロックのもの。`outerElementsNotSent`: 外側の `div[data-block]`・`h2`・`li`・`section` そのものは送られない。`imageSectionKept`: 画像だけの `section` が変わらない。
+  - `articleBlocksTranslated`・`noFailureMarks`: 置き換えでは目印 `translated` 付きの日本語、対訳では差し込んだ `lang="ja"` の要素に日本語。⚠ がない。
+  - `linkBlocksPresent`・`linkBlocksTranslatedWithLinks`: リンクを包んだ段落が訳され、元の `a`（`href` が同じ。対訳では差し込みの中）が残るか、タグが合わずに文字だけで訳された。文字だけになった数は記録値 `linkBlocksTextOnly`。
+  - `postBoxPresent`・`postBoxNotSent`・`postBoxUnchanged`・`editablePNotSent`・`editablePUnchanged`・`editablesUnchanged`: 入力欄の Draft.js のブロックと `contenteditable` の `<p>` は送られず、`outerHTML` が翻訳前のまま。
+  - `bilingualInsertedInArticleOnly`（対訳）: 記事のブロックに訳文の差し込みが 1 つずつあり、入力欄にはない。
+  - `offRestoresDom`・`offBadgeCleared`: オフで `body` の `outerHTML` が翻訳前と一致し（目印が残ればここで外れる）、バッジが空。
+- **証拠**: `draftjs-<display>.json`（`blocks` に各ブロックの前後の文字・目印・差し込み・⚠・リンク・送った回数、`outers`、`linkBlocks`、`sent` に送信の原文と応答）、`draftjs-<display>-{options,1-before,2-translated,3-off}.png`。
+- **注意**: fixture は静的な DOM で、X の React の描き直しへの耐性は見ない（次の手動の節）。訳文の文言・品質は見ない。
+
+## ログインした X の記事（手動）
+
+- **到達方法**: 利用者が自分の Chrome とアカウントで、`dist/` を読み込んでログインした X の記事（例: https://x.com/addyosmani/status/2117512471930167377 ）を開き、置き換えと対訳でそれぞれツールバーのボタンを押す。Agent は利用者の Chrome・アカウント・Cookie を使わない。
+- **期待**: 本文・見出し・箇条書きが日本語になる。スクロールしても X の描き直しで元の英文に戻り続けない。オフで原文に戻る。ポストの入力欄に打った英文が書き換わらない。
+- **証拠**: 確認した人・日時・結果（見えたこと・問題）を `run.md` に書く。
+
 ## ツールバーのボタンの実クリック（手動）
 
 - **到達方法**: ヘッドありの Chrome（一時プロファイル）で `dist/` を読み込み、基準ページでツールバーの拡張のボタン（パズルのアイコンから固定してもよい）を押す。
