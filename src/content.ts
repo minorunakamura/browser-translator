@@ -26,16 +26,19 @@ import {
 
 const MARK = "data-browser-translator";
 const PARALLEL_REQUESTS = 4;
-const PARAGRAPHS = "p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, figcaption";
+// A block of a Draft.js editor (a read-only one shows an article, e.g. on X): the class Draft.js gives every block.
+const DRAFT_BLOCK = ".public-DraftStyleDefault-block";
+const PARAGRAPHS = `p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, figcaption, ${DRAFT_BLOCK}`;
 // The bilingual display leaves table cells alone: a translation under each cell about doubles the table's height.
-const BILINGUAL_PARAGRAPHS =
-  "p, li, h1, h2, h3, h4, h5, h6, dt, dd, figcaption";
+const BILINGUAL_PARAGRAPHS = `p, li, h1, h2, h3, h4, h5, h6, dt, dd, figcaption, ${DRAFT_BLOCK}`;
 // Cells whose only content is a link named like its target (a file or article name) are not sent.
 const CELLS = "td, th, dt, dd, figcaption";
 // shortcut: a paragraph that contains another block is skipped (its inner blocks are translated);
 // text directly inside such an li stays English. Upgrade if real pages need it.
 // The same for both displays: a td or th is always inside a table, which is a block here.
-const NESTED_BLOCKS = `${PARAGRAPHS}, pre, ul, ol, div, table, blockquote`;
+// A Draft.js block holds no other block; the divs in it wrap inline content (X wraps each link in one).
+const NESTED_BLOCKS_IN_DRAFT_BLOCK = `${PARAGRAPHS}, pre, ul, ol, table, blockquote`;
+const NESTED_BLOCKS = `${NESTED_BLOCKS_IN_DRAFT_BLOCK}, div`;
 
 // A paragraph seen during translation mode, kept in memory until the mode ends.
 interface Paragraph {
@@ -141,12 +144,17 @@ function isCodeRowCell(el: HTMLElement): boolean {
   );
 }
 
-// A paragraph worth sending (src/text.ts hasTextToTranslate) with no non-empty block inside, outside code and
-// outside the extension's marks (a translated paragraph carries the mark itself, so only marked ancestors exclude).
+// A paragraph worth sending (src/text.ts hasTextToTranslate) with no non-empty block inside, outside code,
+// outside the extension's marks (a translated paragraph carries the mark itself, so only marked ancestors exclude)
+// and not editable (an input field's text is the user's, not the page's).
 function isParagraph(el: HTMLElement): boolean {
+  const nested = el.matches(DRAFT_BLOCK)
+    ? NESTED_BLOCKS_IN_DRAFT_BLOCK
+    : NESTED_BLOCKS;
   return (
+    !el.isContentEditable &&
     !el.parentElement?.closest(`pre, code, [${MARK}]`) &&
-    ![...el.querySelectorAll(NESTED_BLOCKS)].some(
+    ![...el.querySelectorAll(nested)].some(
       (b) => !b.closest(INSERTED) && /\S/.test(b.textContent ?? ""),
     ) &&
     hasTextToTranslate(textOf(el, true)) &&

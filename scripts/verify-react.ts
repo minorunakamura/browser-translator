@@ -70,7 +70,7 @@ const OBSERVE = `(() => {
   const replacedOrEnglish = (el) => el.getAttribute("data-browser-translator") === "translated" || /[A-Za-z]/.test(bare(el));
   const article = [...document.querySelectorAll("article p, article li, article h1, article h2, article h3, article h4")]
     .filter((el) => !el.closest("pre, code") && !el.closest(ins) && replacedOrEnglish(el))
-    .filter((el) => ![...el.querySelectorAll("p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, figcaption, pre, ul, ol, div, table, blockquote")]
+    .filter((el) => ![...el.querySelectorAll("p, li, h1, h2, h3, h4, h5, h6, td, th, dt, dd, figcaption, .public-DraftStyleDefault-block, pre, ul, ol, div, table, blockquote")]
       .some((b) => !b.closest(ins) && /\\S/.test(b.textContent)));
   const shows = (el) =>
     el.getAttribute("data-browser-translator") === "translated"
