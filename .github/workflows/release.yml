@@ -42,7 +42,7 @@ jobs:
           cp -R dist/. "$stage/"
           cp LICENSE "$stage/LICENSE"
           cp node_modules/@wllama/wllama/LICENCE "$stage/licenses/wllama-LICENCE"
-          cp node_modules/@mozilla/readability/LICENSE.md "$stage/licenses/readability-LICENSE.md"
+          cat node_modules/@mozilla/readability/LICENSE.md licenses/apache-2.0.txt > "$stage/licenses/readability-LICENSE.md"
           cp licenses/llama.cpp-LICENSE "$stage/licenses/llama.cpp-LICENSE"
           zip_path="$RUNNER_TEMP/browser-translator-$GITHUB_REF_NAME.zip"
           rm -f "$zip_path"
