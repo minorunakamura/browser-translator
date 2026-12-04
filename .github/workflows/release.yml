@@ -43,7 +43,7 @@ jobs:
           cp LICENSE "$stage/LICENSE"
           cp node_modules/@wllama/wllama/LICENCE "$stage/licenses/wllama-LICENCE"
           cat node_modules/@mozilla/readability/LICENSE.md licenses/apache-2.0.txt > "$stage/licenses/readability-LICENSE.md"
-          cp licenses/llama.cpp-LICENSE "$stage/licenses/llama.cpp-LICENSE"
+          cat licenses/llama.cpp-LICENSE licenses/nlohmann-json-LICENSE > "$stage/licenses/llama.cpp-LICENSE"
           zip_path="$RUNNER_TEMP/browser-translator-$GITHUB_REF_NAME.zip"
           rm -f "$zip_path"
           (cd "$stage" && zip -r "$zip_path" .)
