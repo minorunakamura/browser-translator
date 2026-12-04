@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Check version matches tag
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          package_version="$(node -p "require('./package.json').version")"
+          manifest_version="$(node -p "require('./src/manifest.json').version")"
+          status=0
+          if [ "$package_version" != "$tag_version" ]; then
+            echo "package.json の version ($package_version) がタグ ($GITHUB_REF_NAME) と一致しない"
+            status=1
+          fi
+          if [ "$manifest_version" != "$tag_version" ]; then
+            echo "src/manifest.json の version ($manifest_version) がタグ ($GITHUB_REF_NAME) と一致しない"
+            status=1
+          fi
+          exit "$status"
+      - run: pnpm run check
+      - name: Package zip
+        run: |
+          stage="$RUNNER_TEMP/browser-translator"
+          rm -rf "$stage"
+          mkdir -p "$stage/licenses"
+          cp -R dist/. "$stage/"
+          cp LICENSE "$stage/LICENSE"
+          cp node_modules/@wllama/wllama/LICENCE "$stage/licenses/wllama-LICENCE"
+          cp node_modules/@mozilla/readability/LICENSE.md "$stage/licenses/readability-LICENSE.md"
+          cp licenses/llama.cpp-LICENSE "$stage/licenses/llama.cpp-LICENSE"
+          zip_path="$RUNNER_TEMP/browser-translator-$GITHUB_REF_NAME.zip"
+          rm -f "$zip_path"
+          (cd "$stage" && zip -r "$zip_path" .)
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP/browser-translator-$GITHUB_REF_NAME.zip" --draft --generate-notes --verify-tag

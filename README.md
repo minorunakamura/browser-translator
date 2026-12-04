@@ -11,16 +11,19 @@
 
 ## 必要なもの
 
-- Node.js 24 と pnpm（版は `package.json` の `packageManager` で固定）
 - Google Chrome
+- ソースからビルドするときだけ: Node.js 24 と pnpm（版は `package.json` の `packageManager` で固定）
 - ローカル LLM を使うときだけ: llama-server（llama.cpp）と PLaMo 3 Translate の GGUF
 
 ## 依存
 
 - [@wllama/wllama](https://github.com/ngxson/wllama) 4.0.0（MIT）: 内蔵エンジン。パッチを当てずにそのまま使う。`wllama.wasm`（約 11MB）は build で `dist/` に写す。
 - [@mozilla/readability](https://github.com/mozilla/readability) 0.6.0（Apache-2.0）: リーダー表示の本文の抜き出し。
+- [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）: `wllama.wasm` に含まれる。ライセンス文は `licenses/llama.cpp-LICENSE`（取得元は https://github.com/ggml-org/llama.cpp の `LICENSE`）。
 
-## セットアップ
+Release の zip には、本リポジトリの `LICENSE` と各依存のライセンス文（`licenses/`）を同梱する。
+
+## セットアップ（ソースからビルドする場合）
 
 ```sh
 pnpm install --frozen-lockfile
@@ -73,8 +76,9 @@ llama-server --models-dir ~/.local/share/models/plamo --host 127.0.0.1 --port 80
 
 ## 拡張の読み込みと使い方
 
-1. `pnpm run build` する。
-2. `chrome://extensions` を開き、デベロッパーモードをオンにして「パッケージ化されていない拡張機能を読み込む」でリポジトリの `dist/` を選ぶ。
+1. [Releases](https://github.com/minorunakamura/browser-translator/releases) から `browser-translator-v<version>.zip` を取得して展開する。
+2. `chrome://extensions` を開き、デベロッパーモードをオンにして「パッケージ化されていない拡張機能を読み込む」で展開したフォルダを選ぶ。
+   - ソースからビルドする場合: `pnpm run build` して、リポジトリの `dist/` を選ぶ。
 3. 初回（内蔵エンジンのモデルがまだないとき）は、英語のページでツールバーの拡張のボタンを押すと設定画面が開く（翻訳モードはオンにならない）。「モデルを取得」を押すと、PLaMo 3 Translate 0.8B（約 0.57GB）を huggingface.co から取得する（1 分ほど。進捗が ％ と MB で出て、終わると「取得済み（573MB）」）。取得したモデルは拡張の保存領域（OPFS）に残り、Chrome を起動し直しても取得し直さない。取得の途中で設定画面を閉じると止まり、もう一度押すと続きから取得する。ローカル LLM を使うときは、設定画面で「ローカル LLM」を選んで保存する。
 4. 英語のページでツールバーの拡張のボタンを押すと翻訳モードになる（バッジ `ON`）。置き換え表示では段落にマウスを乗せて 0.5 秒ほどで、段落の下（入らなければ上）に原文の吹き出しが出る（文字を選んでコピーできる。吹き出しへマウスを移しても消えない）。対訳表示では各段落の下に訳文が出る。もう一度押すと原文に戻る。
    - 段落・リスト・見出しのほか、表のセル・定義リスト・図のキャプションも訳す。対訳表示では表のセルは訳さない。`code` だけのセルや大文字だけの1語（`DELETE` など）、リンク先と同じ名前のファイル名のリンクだけのセル、表で並べたコードの行（gist など、空白を保つ指定のセル）は送らない。
@@ -84,6 +88,10 @@ llama-server --models-dir ~/.local/share/models/plamo --host 127.0.0.1 --port 80
    - 訳文の中のタグ（文中の `code`・リンク・強調など）が原文と合わないときは 1 回訳し直し、それでも合わなければ文中の要素を外して文字だけで訳す（その段落の強調・リンクなどは消える）。それでも訳せなかった段落は原文のまま `⚠` の目印が付く。
    - llama-server に接続できないとき（ローカル LLM）や、内蔵の翻訳エンジンがモデルを読み込めない・推論に失敗したとき（内蔵）は、ページ右上の通知（「llama-server に接続できません（…）」/「内蔵の翻訳エンジンを使えません（…）」）とバッジ `ERR` で示す。
    - ページの読み込み直しや通常の移動で翻訳モードは終わる。
+
+### 更新
+
+新しい zip を展開して、前に読み込んだフォルダの中身と置き換え、`chrome://extensions` で拡張の再読み込みボタンを押す。内蔵エンジンのモデルは拡張の保存領域にあるため、同じフォルダを置き換えて再読み込みすれば取得し直さない見込み（未確認）。
 
 ## リーダー表示
 
@@ -128,3 +136,13 @@ llama-server --models-dir ~/.local/share/models/plamo --host 127.0.0.1 --port 80
 - リーダー表示は開いた時点のページの写しで、その後のページの変化は反映しない（開き直す）。本文を抜き出せないページでは開かず、「このページはリーダー表示にできません」と短く通知する。
 - リーダー表示の Esc は、ページが拡張より先に window の capture で受け取る設定にしている場合はページにも届く。
 - 文中に、名前に大文字や `_`・`.` を含む要素（SVG の `clipPath` など）がある段落は、文中の要素を外して文字だけで訳す（その要素は消える）。
+
+## リリースの出し方
+
+1. `package.json` と `src/manifest.json` の `version` を揃えて `main` に入れる。
+2. `v<version>` のタグを push する（例: `git tag v0.1.0 && git push origin v0.1.0`）。Actions（`.github/workflows/release.yml`）が version の一致と `pnpm run check` を確かめ、zip を添付したドラフト Release を作る。
+3. GitHub でドラフトの zip とリリースノートを確認して Publish する。
+
+## ライセンス
+
+MIT（`LICENSE`）
