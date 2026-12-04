@@ -18,7 +18,7 @@
 ## 依存
 
 - [@wllama/wllama](https://github.com/ngxson/wllama) 4.0.0（MIT）: 内蔵エンジン。パッチを当てずにそのまま使う。`wllama.wasm`（約 11MB）は build で `dist/` に写す。
-- [@mozilla/readability](https://github.com/mozilla/readability) 0.6.0（Apache-2.0）: リーダー表示の本文の抜き出し。
+- [@mozilla/readability](https://github.com/mozilla/readability) 0.6.0（Apache-2.0）: リーダー表示の本文の抜き出し。Apache License 2.0 の全文は `licenses/apache-2.0.txt`（取得元は https://www.apache.org/licenses/LICENSE-2.0.txt）で、zip では Readability の告知文に連結して同梱する。
 - [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）: `wllama.wasm` に含まれる。ライセンス文は `licenses/llama.cpp-LICENSE`（取得元は https://github.com/ggml-org/llama.cpp の `LICENSE`）。
 
 Release の zip には、本リポジトリの `LICENSE` と各依存のライセンス文（`licenses/`）を同梱する。
