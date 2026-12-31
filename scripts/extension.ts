@@ -12,6 +12,8 @@ export interface OptionsInput {
   model?: string;
   mode?: "parallel" | "serial";
   display?: "replace" | "bilingual";
+  // The checkbox of the original-text bubble; clicked only when it is not in this state yet.
+  bubble?: boolean;
   // The built-in engine's 「計算に使う装置」.
   device?: "cpu" | "webgpu";
   glossary?: string;
@@ -21,6 +23,8 @@ export interface OptionsResult {
   modelsStatus: string;
   modelOptions: { value: string; text: string }[];
   saveStatus: string;
+  // The bubble checkbox as the page opened, before the form was filled.
+  bubbleAtOpen: boolean;
   stored: Record<string, unknown>;
 }
 
@@ -59,6 +63,11 @@ export async function applyOptions(
   };
   // The page loads the saved settings (the model state of the built-in engine is shown last).
   await waitText("model-state", (t) => t !== "");
+  const bubbleAtOpen: boolean = await evaluate(
+    cdp,
+    page,
+    `document.querySelector('input[name="bubble"]').checked`,
+  );
   const engine = input.url === undefined ? "builtin" : "llama";
   await evaluate(
     cdp,
@@ -96,6 +105,8 @@ export async function applyOptions(
         document.querySelector('input[name="mode"][value="' + input.mode + '"]').click();
       if (input.display !== undefined)
         document.querySelector('input[name="display"][value="' + input.display + '"]').click();
+      const bubble = document.querySelector('input[name="bubble"]');
+      if (input.bubble !== undefined && bubble.checked !== input.bubble) bubble.click();
       if (input.device !== undefined)
         document.querySelector('input[name="device"][value="' + input.device + '"]').click();
       if (input.glossary !== undefined) document.getElementById("glossary").value = input.glossary;
@@ -112,7 +123,7 @@ export async function applyOptions(
   writeFileSync(input.screenshot, Buffer.from(data, "base64"));
   const stored = await evaluate(cdp, worker, "chrome.storage.local.get(null)");
   await cdp.send("Target.closeTarget", { targetId });
-  return { modelsStatus, modelOptions, saveStatus, stored };
+  return { modelsStatus, modelOptions, saveStatus, bubbleAtOpen, stored };
 }
 
 // The url given to the built-in engine's requests in the recorded list, so the helpers' "/v1/completions" filters

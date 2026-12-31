@@ -1,6 +1,6 @@
 // Work Items 2 and 4: drive translation mode on a real page through the toolbar action and check the DOM.
 // Usage: node scripts/verify-translate.ts <translate|bilingual|unreachable> <evidenceDir> [pageUrl] [--server=<url>]
-//        [--builtin [--device=<cpu|webgpu>]] [--profile=<dir>] [--net-log=<file>]
+//        [--builtin [--device=<cpu|webgpu>]] [--profile=<dir>] [--net-log=<file>] [--no-bubble]
 //   --server: the local LLM engine with this llama-server URL is saved on the options page first; without it the
 //   saved engine is used.
 //   --builtin: the built-in engine is saved on the options page first (its model must be in the profile already).
@@ -8,6 +8,8 @@
 //   load log) must show the model loaded on it (writes <mode>-offscreen-console.json).
 //   --profile: a Chrome profile to reuse (kept), e.g. one with the downloaded model; otherwise a temporary one.
 //   --net-log: Chrome writes its net log there (scripts/verify-builtin.ts reads the extension's requests from it).
+//   --no-bubble: with translate and --server, the original-text bubble is turned off on the options page (still off
+//   when the page is opened again) and hovering must show none.
 //   translate:   replace display (the default); llama-server must be listening on that URL.
 //   bilingual:   the options page selects the bilingual display first; llama-server must be listening on that URL.
 //   unreachable: nothing may be listening on that URL; expects the connection error display.
@@ -40,17 +42,19 @@ const builtin = args.includes("--builtin");
 const profile = option("profile");
 const netLog = option("net-log");
 const device = option("device");
+const noBubble = args.includes("--no-bubble");
 const [mode, evidenceDir, pageUrl = REFERENCE_PAGE] = args.filter(
   (a) => !a.startsWith("--"),
 );
 if (
   (mode !== "translate" && mode !== "bilingual" && mode !== "unreachable") ||
   !evidenceDir ||
+  (noBubble && (mode !== "translate" || !serverUrl)) ||
   (device !== undefined &&
     (!builtin || (device !== "cpu" && device !== "webgpu")))
 ) {
   console.error(
-    "usage: node scripts/verify-translate.ts <translate|bilingual|unreachable> <evidenceDir> [pageUrl] [--server=<url>]",
+    "usage: node scripts/verify-translate.ts <translate|bilingual|unreachable> <evidenceDir> [pageUrl] [--server=<url>] [--no-bubble]",
   );
   process.exit(2);
 }
@@ -160,6 +164,8 @@ const bubbleObservation = (start: string, block: string) => `(() => {
     paragraph: { top: r.top, bottom: r.bottom, left: r.left, width: r.width, x: r.left + r.width / 2, y: r.top + Math.min(r.height / 2, 10),
       fontSize: getComputedStyle(el).fontSize, hasTitle: el.hasAttribute("title"),
       source: window.__browserTranslatorVerifySources.get(el) },
+    // The mouse is on it, and it is still translated.
+    hovered: el.matches('[data-browser-translator="translated"]:hover'),
     viewportHeight: document.documentElement.clientHeight,
     bubbles: hosts.length,
     bubble: host && {
@@ -189,6 +195,7 @@ interface BubbleObservation {
     hasTitle: boolean;
     source: string;
   };
+  hovered: boolean;
   viewportHeight: number;
   bubbles: number;
   bubble?: {
@@ -263,6 +270,7 @@ try {
       url: serverUrl,
       screenshot: join(evidenceDir, `${mode}-options.png`),
       display: mode === "bilingual" ? "bilingual" : undefined,
+      bubble: noBubble ? false : undefined,
     });
     record.options = options;
     checks.optionsSaved =
@@ -270,6 +278,19 @@ try {
       options.stored.url === serverUrl &&
       options.stored.display ===
         (mode === "bilingual" ? "bilingual" : "replace");
+    if (noBubble) {
+      const reopened = await applyOptions(cdp, extensionId, sw, {
+        url: serverUrl,
+        screenshot: join(evidenceDir, `${mode}-options-reopened.png`),
+      });
+      record.optionsReopened = reopened;
+      checks.bubbleOffSaved =
+        options.stored.bubble === false &&
+        !reopened.bubbleAtOpen &&
+        reopened.stored.bubble === false;
+    } else if (!profile)
+      checks.bubbleOnByDefault =
+        options.bubbleAtOpen && options.stored.bubble === true;
   } else if (builtin) {
     const options = await applyOptions(cdp, extensionId, sw, {
       screenshot: join(evidenceDir, `${mode}-options.png`),
@@ -417,7 +438,33 @@ try {
         l.href === "https://cuga.dev" && l.text === "CUGA",
     );
     checks.noLeftoverTags = o.leftoverTags.length === 0;
-    if (mode === "translate") {
+    if (noBubble) {
+      // Same paragraph and mouse as the bubble checks below, but nothing may appear.
+      const start = "Keep guardrails cheap.";
+      await evaluate(cdp, page, bubbleObservation(start, "center"));
+      await sleep(300);
+      const at: BubbleObservation | null = await evaluate(
+        cdp,
+        page,
+        bubbleObservation(start, ""),
+      );
+      if (!at)
+        throw new Error("replaced paragraph Keep guardrails cheap. not found");
+      await cdp.send(
+        "Input.dispatchMouseEvent",
+        { type: "mouseMoved", x: at.paragraph.x, y: at.paragraph.y },
+        page,
+      );
+      await sleep(1000);
+      const hovered: BubbleObservation | null = await evaluate(
+        cdp,
+        page,
+        bubbleObservation(start, ""),
+      );
+      await screenshot(cdp, page, "translate-4-bubble.png");
+      record.bubble = hovered;
+      checks.noBubbleOnHover = !!hovered?.hovered && hovered.bubbles === 0;
+    } else if (mode === "translate") {
       // Hover: the original-text bubble (a shadow root under <html>) after the mouse rests on a paragraph.
       const move = (x: number, y: number) =>
         cdp.send(

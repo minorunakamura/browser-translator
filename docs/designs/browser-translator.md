@@ -50,7 +50,7 @@ offscreen document（拡張の隠しページ）     llama-server（router モ�
                         │
 service worker（拡張の裏方）
   ・PFML3 のプロンプトを組み立て、設定の翻訳エンジンに送る（並列か直列か）
-  ・設定（翻訳エンジン、計算に使う装置、URL、モデル、送り方、表示方法、用語集）を管理する
+  ・設定（翻訳エンジン、計算に使う装置、URL、モデル、送り方、表示方法、原文の吹き出し、用語集）を管理する
   ・offscreen document を開き、最後の要求から 5 分たったら閉じる（5 分の時計は offscreen document が持ち、
     service worker に知らせる。service worker は 30 秒ほどで止まるため）
         ▲ メッセージでやり取り

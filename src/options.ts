@@ -23,6 +23,7 @@ const form = byId("settings", HTMLFormElement);
 const urlInput = byId("url", HTMLInputElement);
 const modelSelect = byId("model", HTMLSelectElement);
 const modelsStatus = byId("models-status", HTMLSpanElement);
+const bubbleInput = byId("bubble", HTMLInputElement);
 const glossaryInput = byId("glossary", HTMLTextAreaElement);
 const saveStatus = byId("save-status", HTMLSpanElement);
 const modelState = byId("model-state", HTMLSpanElement);
@@ -146,6 +147,7 @@ async function init(): Promise<void> {
     'input[name="display"]',
   ))
     radio.checked = radio.value === settings.display;
+  bubbleInput.checked = settings.bubble;
   glossaryInput.value = formatGlossary(settings.glossary);
   // The hidden select keeps the saved model, so saving with the built-in engine does not drop it.
   setModelOptions([], settings.model);
@@ -189,6 +191,7 @@ form.addEventListener("submit", (event) => {
     model: modelSelect.value,
     mode,
     display,
+    bubble: data.has("bubble"),
     glossary: parseGlossary(glossaryInput.value),
   };
   saveStatus.textContent = "";
