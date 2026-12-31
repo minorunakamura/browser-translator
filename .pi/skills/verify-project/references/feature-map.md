@@ -64,8 +64,12 @@
     - `bubblePlacement`: 段落を画面の中央に置くと吹き出しは段落の下、画面の下端に置く（下に入らない）と段落の上。どちらも「下に入れば下、入らず上に入れば上」の期待どおり。
     - `bubbleColors`: 吹き出しの中の `div` の計算済みの `background-color` / `border-top-color` / `color` が `rgb(255, 246, 204)` / `rgb(184, 146, 26)` / `rgb(31, 31, 31)`（`#fff6cc`・`#b8921a`・`#1f1f1f`。元のページは固定の薄い黄）。観測値は `bubble.colors`。
     - `bubbleStaysOnHover`: マウスを吹き出しの中央へ動かして 1 秒後も残る。`bubbleHidesOnLeave`: 段落と吹き出しの外（左の余白）へ動かして 1 秒後に消える。
+  - `bubbleOnByDefault`（`--server` で `--profile` なしのとき）: 新しいプロファイルの設定画面で吹き出しのチェックが入っていて、そのまま保存すると `bubble: true`。
+  - 吹き出しオフ（`--no-bubble`。証拠は `<evidenceDir>/no-bubble` など別のディレクトリに。上の `bubble*` の代わりに見る）:
+    - `bubbleOffSaved`: チェックを外して保存すると `bubble: false`。設定画面を開き直してもチェックが外れていて、そのまま保存しても `false`（`optionsReopened`）。
+    - `noBubbleOnHover`: 同じ段落にマウスを乗せて 1 秒後、段落が訳されたままマウスの下にあり（`:hover`）、吹き出しの host が 0。
   - `offRestoresDom` / `offBadgeCleared`: オフ後、対象の全段落と `pre` の `textContent` と `outerHTML` が翻訳前と一致し（拡張は段落の `title` 属性に触れない）、吹き出しを含む拡張の目印（`data-browser-translator`）が 0、バッジが空。
-- **証拠**: `translate.json`、`translate-options.png`（`--server` のとき）、`translate-0-before.png`、`translate-1-top.png`、`translate-2-{cuga,knowledge,guardrails}.png`、`translate-4-bubble.png`（段落の下の吹き出し）、`translate-5-bubble-above.png`（段落の上の吹き出し）、`translate-3-off.png`。
+- **証拠**: `translate.json`、`translate-options.png`（`--server` のとき）、`translate-0-before.png`、`translate-1-top.png`、`translate-2-{cuga,knowledge,guardrails}.png`、`translate-4-bubble.png`（段落の下の吹き出し）、`translate-5-bubble-above.png`（段落の上の吹き出し）、`translate-3-off.png`。`--no-bubble` では `translate-options-reopened.png`（開き直した設定画面）が加わり、`translate-4-bubble.png` は吹き出しのないホバー、`translate-5-*` はない。
 - **注意**: 訳文はモデルの出力なので、run ごとに文言は変わる。中に段落を持つ `li`（目次など）の直下の文字は訳さない（content.ts の shortcut）。吹き出しの見た目（薄い黄 `#fff6cc`・枠 `#b8921a`・文字 `#1f1f1f`・影）は `translate-4-bubble.png` / `translate-5-bubble-above.png` で目で確かめる。白いページと暗いページで本文と区別できるかは下の「吹き出しの色（白いページ・暗いページ）」で見る。吹き出しの文字の選択とコピーそのものは CDP では見ない（手動の節）。対訳表示では吹き出しを出さない。
 
 ## 吹き出しの色（白いページ・暗いページ）
@@ -192,12 +196,16 @@
   - 元のページの吹き出し（`replace` のとき。閉じた後のページで）:
     - `pageBubbleInsideShadowDom`（`observed.pageBubbleInShadow`）: 画面内の置き換えた段落の先頭に、helper が open な shadow root を持つ空の `span`（中身は shadow の中の `b` だけ。段落の light DOM の文字は変えないので訳し直されない）を足し、その `b` にマウスを乗せると 0.9 秒後に吹き出しが 1 つ出て中身がその段落の原文、段落は置き換えたまま。
     - `noPageBubbleOverReader`（`observed.pageBubbleOverReader`）: 別の置き換えた段落にマウスを乗せ、0.5 秒以内（`openedAfterMs`。乗せてからリーダーの host が付くまで）にショートカットで開き、マウスを動かさずに 1 秒待つと、吹き出しの host が 0。
+  - 吹き出しオフ（`replace` に `--no-bubble`。証拠は別のディレクトリに。`readerBubble*` と `pageBubbleInsideShadowDom` の代わりに見る）:
+    - `bubbleOffSaved`: チェックを外して保存すると `bubble: false`。
+    - `noReaderBubbleOnHover`: リーダーの中の訳した段落にマウスを乗せて 1 秒後、段落が訳されたままマウスの下にあり（`:hover`）、吹き出しの host が 0。
+    - `noPageBubbleAfterClose`: リーダーを閉じた後のページで、`pageBubbleInsideShadowDom` と同じ操作をしても吹き出しの host が 0。
   - `barOffOriginal`: 開き直して訳した後、バーの「翻訳」を押すと、`article` の `innerHTML`・`textContent` が原文と同じ、目印・吹き出し 0、バー `off`、バッジ空。
   - `toolbarOnTranslatesReader`: ツールバーのボタンでオンにすると、バッジ `ON`、バー `on`、リーダーの中が訳される。
   - `offClosedClean`: オフにして閉じると、リーダーの `article` が原文、目印・吹き出し 0、ページの全段落の `outerHTML`（`class` 属性を除く。react.dev は「On this page」の強調をスクロールで動かす）が翻訳前と同じ（helper が足した段落は除く。`pre` はページ自身が置き換える react.dev があるので比べない。`pre` を訳さないことは「置き換え翻訳」の `preUnchanged`）、ページの目印 0、バッジ空。
   - `unreachable`: `noticeAboveReader`（リーダーを開いた状態でオンにすると、設定の URL を含む「接続できません」の通知が `<html>` 直下に出て、通知の中心で `document.elementFromPoint` が通知を返す）、`badgeError`（`ERR`）、`barError`（バー `data-state="error"`・`aria-pressed="true"`）、`offClosedClean`。
   - `allRequestsToServer`: 送信は設定の URL か、設定画面を開いたときの既定 URL の `/v1/models` だけ。
-- **証拠**: `reader-translate-<mode>.json`、`reader-translate-<mode>-{options,0-before,1-off-open}.png`、`replace`/`bilingual` は `-2-reader-translated.png`・`-5-closed-page.png`・`-6-bar-off.png`・`-7-toolbar-on.png`、`replace` は `-3-bubble-{black,sepia,white,white-mincho}.png`・`-4-bubble-above.png`・`-5b-page-bubble-shadow.png`・`-5c-hover-then-open.png`、`unreachable` は `-2-error.png`。
+- **証拠**: `reader-translate-<mode>.json`、`reader-translate-<mode>-{options,0-before,1-off-open}.png`、`replace`/`bilingual` は `-2-reader-translated.png`・`-5-closed-page.png`・`-6-bar-off.png`・`-7-toolbar-on.png`、`replace` は `-3-bubble-{black,sepia,white,white-mincho}.png`・`-4-bubble-above.png`・`-5b-page-bubble-shadow.png`・`-5c-hover-then-open.png`（`--no-bubble` では `-3-bubble-black.png` と `-5b-*` が吹き出しのないホバーで、ほかの `-3-*`・`-4-*` はない）、`unreachable` は `-2-error.png`。
 - **注意**: 送信の照合は文字の一致なので、同じ文字の段落がページとリーダーの両方にあると区別できない（開いている間の送信がページ向けでないことは、足した段落が送られないことと訳済みの数が変わらないことでも見る）。開く前に送った応答は捨てられ、閉じた後に送り直される。吹き出しの文字の選択とコピーは手動の節。対訳では吹き出しを出さない。
 
 ## 表・定義リスト・図のキャプション

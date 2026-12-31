@@ -233,6 +233,7 @@ function onPageHide(e: PageTransitionEvent): void {
 interface TranslatorOptions {
   serial: boolean;
   bilingual: boolean;
+  bubble: boolean;
   // builtin: the built-in engine failed (its notice text differs from llama-server's).
   onUnreachable: (message: string, builtin?: boolean) => void;
   // The built-in engine's model is not downloaded (the service worker opened the options page).
@@ -246,7 +247,7 @@ interface TranslatorOptions {
 // resume(); pause() stops new requests and the observers, resume() looks at root again and queues what is not
 // translated yet and what the page added or changed meanwhile; stop() also restores the original DOM.
 function translator(root: HTMLElement, options: TranslatorOptions) {
-  const { serial, bilingual } = options;
+  const { serial, bilingual, bubble } = options;
   const paragraphSelector = bilingual ? BILINGUAL_PARAGRAPHS : PARAGRAPHS;
   let running = false;
   // Bumped by pause(): a response to a request sent before is dropped (its paragraph was queued again).
@@ -483,7 +484,7 @@ function translator(root: HTMLElement, options: TranslatorOptions) {
   function showBubbles(on: boolean): void {
     stopBubble?.();
     stopBubble =
-      on && !bilingual
+      on && bubble && !bilingual
         ? startBubble(
             (target) => {
               const el = target.closest(`[${MARK}="translated"]`);
@@ -546,7 +547,7 @@ function translator(root: HTMLElement, options: TranslatorOptions) {
 }
 
 // Translation mode of the tab: the page is translated, except while the reader is open, when only the reader is.
-function start(serial: boolean, bilingual: boolean): void {
+function start(serial: boolean, bilingual: boolean, bubble: boolean): void {
   let failed = false;
   let notice: HTMLElement | undefined;
   let inReader: ReturnType<typeof translator> | undefined;
@@ -580,6 +581,7 @@ function start(serial: boolean, bilingual: boolean): void {
   const page = translator(document.body, {
     serial,
     bilingual,
+    bubble,
     onUnreachable: showConnectionError,
     onNoModel: turnOffQuietly,
   });
@@ -591,6 +593,7 @@ function start(serial: boolean, bilingual: boolean): void {
     inReader = translator(reader.article, {
       serial,
       bilingual,
+      bubble,
       onUnreachable: showConnectionError,
       onNoModel: turnOffQuietly,
       bubbleLook: reader.bubbleLook,
@@ -652,7 +655,11 @@ function toggleMode(): void {
   };
   loadSettings().then((settings) => {
     if (!cancelled)
-      start(settings.mode === "serial", settings.display === "bilingual");
+      start(
+        settings.mode === "serial",
+        settings.display === "bilingual",
+        settings.bubble,
+      );
   }, console.error);
 }
 

@@ -17,6 +17,8 @@ export interface Settings {
   mode: "parallel" | "serial";
   // replace: the translation takes the paragraph's place. bilingual: it is added below the original.
   display: "replace" | "bilingual";
+  // The original-text bubble over a replaced paragraph, in the page and in the reader.
+  bubble: boolean;
   glossary: GlossaryEntry[];
 }
 
@@ -27,6 +29,7 @@ const DEFAULT_SETTINGS: Settings = {
   model: "",
   mode: "parallel",
   display: "replace",
+  bubble: true,
   glossary: [],
 };
 

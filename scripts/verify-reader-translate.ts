@@ -4,6 +4,8 @@
 // Usage: node scripts/verify-reader-translate.ts <replace|bilingual|unreachable> <evidenceDir> --server=<url> [pageUrl]
 //        replace / bilingual also with --builtin instead of --server (the built-in engine; its model must be in
 //        --profile already) [--profile=<dir>] [--net-log=<file>] (as in scripts/verify-translate.ts)
+//        replace also with --no-bubble: the original-text bubble is turned off on the options page and hovering must
+//        show none in the reader or in the page after the reader closed.
 //   replace / bilingual: llama-server must be listening on --server; the options page saves it and the display.
 //   unreachable: nothing may be listening on --server.
 // The first reader open presses the shortcut (Alt+Shift+R, grants activeTab); later toggles call the service
@@ -38,16 +40,18 @@ const serverUrl = option("server");
 const builtin = args.includes("--builtin");
 const profile = option("profile");
 const netLog = option("net-log");
+const noBubble = args.includes("--no-bubble");
 const [mode, evidenceDir, pageUrl = REFERENCE_PAGE] = args.filter(
   (a) => !a.startsWith("--"),
 );
 if (
   (mode !== "replace" && mode !== "bilingual" && mode !== "unreachable") ||
   !evidenceDir ||
+  (noBubble && mode !== "replace") ||
   !(serverUrl || (builtin && mode !== "unreachable"))
 ) {
   console.error(
-    "usage: node scripts/verify-reader-translate.ts <replace|bilingual|unreachable> <evidenceDir> <--server=<url>|--builtin> [pageUrl] [--profile=<dir>] [--net-log=<file>]",
+    "usage: node scripts/verify-reader-translate.ts <replace|bilingual|unreachable> <evidenceDir> <--server=<url>|--builtin> [pageUrl] [--profile=<dir>] [--net-log=<file>] [--no-bubble]",
   );
   process.exit(2);
 }
@@ -217,6 +221,8 @@ const bubbleObservation = (block: string) => `(() => {
   return {
     paragraph: { top: r.top, bottom: r.bottom, left: r.left, width: r.width, x: r.left + 20, y: r.top + 10,
       fontSize: getComputedStyle(el).fontSize, hasTitle: el.hasAttribute("title"), source: orig.sources[els.indexOf(el)] },
+    // The mouse is on it, and it is still translated.
+    hovered: el.matches('[data-browser-translator="translated"]:hover'),
     articleFont: getComputedStyle(art).fontFamily,
     viewportHeight: document.documentElement.clientHeight,
     bubbles: bs.length,
@@ -246,6 +252,7 @@ interface BubbleObservation {
     hasTitle: boolean;
     source: string;
   };
+  hovered: boolean;
   articleFont: string;
   viewportHeight: number;
   bubbles: number;
@@ -357,12 +364,14 @@ try {
     url: serverUrl,
     screenshot: join(evidenceDir, `${name}-options.png`),
     display,
+    bubble: noBubble ? false : undefined,
   });
   checks.optionsSaved =
     (builtin
       ? options.stored.engine === "builtin"
       : options.stored.engine === "llama" &&
         options.stored.url === serverUrl) && options.stored.display === display;
+  if (noBubble) checks.bubbleOffSaved = options.stored.bubble === false;
   const requests = await recordWorkerRequests(cdp, sw);
   if (builtin) await recordBuiltinRequests(cdp, sw, requests);
   const completions = (from: number, to = requests.length) =>
@@ -646,7 +655,28 @@ try {
       pageWhileOpen.added?.failed === false;
 
     // --- The bubble inside the reader (replace display): per background and font.
-    if (mode === "replace") {
+    if (noBubble) {
+      // Same paragraph and mouse as the bubble checks below, but nothing may appear.
+      await evaluate(cdp, page, bubbleObservation("center"));
+      await sleep(300);
+      const at: BubbleObservation | null = await evaluate(
+        cdp,
+        page,
+        bubbleObservation(""),
+      );
+      if (!at) throw new Error("no translated paragraph in the reader");
+      await move(at.paragraph.x, at.paragraph.y);
+      await sleep(1000);
+      const hovered: BubbleObservation | null = await evaluate(
+        cdp,
+        page,
+        bubbleObservation(""),
+      );
+      await screenshot(cdp, page, `${name}-3-bubble-black.png`);
+      observed.bubbles = hovered;
+      checks.noReaderBubbleOnHover =
+        !!hovered?.hovered && hovered.bubbles === 0;
+    } else if (mode === "replace") {
       const observeBubble = (block = ""): Promise<BubbleObservation | null> =>
         evaluate(cdp, page, bubbleObservation(block));
       // The left margin of the reader, outside every paragraph.
@@ -820,7 +850,7 @@ try {
             ${LIB}
             const el = [...document.body.querySelectorAll(PARAS)].find((e) => {
               const r = e.getBoundingClientRect();
-              return e.getAttribute(MARK) === "translated" && r.top > 50 && r.bottom < innerHeight - 50 && r.height > 20;
+              return e.getAttribute(MARK) === "translated" && e.checkVisibility({ visibilityProperty: true }) && r.top > 50 && r.bottom < innerHeight - 50 && r.height > 20;
             });
             if (!el) return null;
             const host = document.createElement("span");
@@ -855,11 +885,17 @@ try {
       );
       await screenshot(cdp, page, `${name}-5b-page-bubble-shadow.png`);
       observed.pageBubbleInShadow = { source: target.source, ...shadowHover };
-      checks.pageBubbleInsideShadowDom =
-        shadowHover.hit === "b" &&
-        shadowHover.stillTranslated &&
-        shadowHover.bubbles.length === 1 &&
-        shadowHover.bubbles[0] === target.source;
+      if (noBubble)
+        checks.noPageBubbleAfterClose =
+          shadowHover.hit === "b" &&
+          shadowHover.stillTranslated &&
+          shadowHover.bubbles.length === 0;
+      else
+        checks.pageBubbleInsideShadowDom =
+          shadowHover.hit === "b" &&
+          shadowHover.stillTranslated &&
+          shadowHover.bubbles.length === 1 &&
+          shadowHover.bubbles[0] === target.source;
 
       // --- A page paragraph hovered right before the reader opens: its bubble must not show over the reader.
       await move(1, 1);
@@ -871,7 +907,7 @@ try {
           ${LIB}
           const el = [...document.body.querySelectorAll(PARAS)].find((e) => {
             const r = e.getBoundingClientRect();
-            return e !== window.__btVerifyShadowParagraph && e.getAttribute(MARK) === "translated" && r.top > 50 && r.bottom < innerHeight - 50 && r.height > 20;
+            return e !== window.__btVerifyShadowParagraph && e.getAttribute(MARK) === "translated" && e.checkVisibility({ visibilityProperty: true }) && r.top > 50 && r.bottom < innerHeight - 50 && r.height > 20;
           });
           if (!el) return null;
           const r = el.getBoundingClientRect();

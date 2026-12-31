@@ -50,6 +50,7 @@ description: browser-translator（Chrome MV3 拡張。翻訳エンジンは内�
 5. 翻訳の照合（Feature Map「置き換え翻訳」）:
    `node scripts/verify-translate.ts translate $EVID --server=http://127.0.0.1:18080`
    exit 0 で、`$EVID/translate.json` の `checks` がすべて true（`bubble*` は原文の吹き出し。`bubbleColors` は薄い黄 `#fff6cc`・枠 `#b8921a`・文字 `#1f1f1f`）。スクリーンショット（`translate-*.png`）を開いて、日本語の本文・`code`・リンクの見た目と、`translate-4-bubble.png`（段落の下）・`translate-5-bubble-above.png`（段落の上）の吹き出しを目で確かめる。吹き出しの位置・`font-size`・幅・色は `translate.json` の `bubble` を `run.md` に書く。
+   吹き出しの設定に関わる変更のときは、オフでも確かめる: 同じコマンドの証拠の先を `$EVID/no-bubble` にして `--no-bubble` を付ける（既定の実行と同じファイル名になるため別のディレクトリに）。exit 0 で `checks` がすべて true。`translate-options.png`・`translate-options-reopened.png` でチェックが外れていること、`translate-4-bubble.png` で吹き出しが出ていないことを目で確かめる。
    吹き出しの見た目を変えたときは、白いページと暗いページでも撮る（Feature Map「吹き出しの色（白いページ・暗いページ）」）: `node scripts/verify-bubble-colors.ts $EVID --server=http://127.0.0.1:18080`。exit 0 で、`bubble-colors.json` の `checks` がすべて true。`bubble-colors-light.png`・`bubble-colors-dark.png` で吹き出しが本文と区別できることを目で確かめ、色と `bodyBackground` を `run.md` に書く。
 6. 対訳表示（Feature Map「対訳表示（基準ページ）」）:
    `node scripts/verify-translate.ts bilingual $EVID --server=http://127.0.0.1:18080`
@@ -62,6 +63,7 @@ description: browser-translator（Chrome MV3 拡張。翻訳エンジンは内�
    `timeout 900 node scripts/verify-reader-translate.ts replace $EVID --server=http://127.0.0.1:18080` と `bilingual`（基準ページ）、
    同じく `replace` と `bilingual` を react.dev/learn で（`$EVID/react` のように別のディレクトリに。ファイル名がページで変わらないため）: `timeout 900 node scripts/verify-reader-translate.ts replace $EVID/react --server=http://127.0.0.1:18080 https://react.dev/learn`。
    それぞれ exit 0 で、`reader-translate-<display>.json` の `checks` がすべて true。`observed.whileOpen`（開く前にページで訳済みの段落数・開いている間の送信数・リーダーの段落数・⚠ の数）、`observed.afterClose`（再開後の送信数）、`observed.bubbles`（置き換えのとき。黒・セピア・白の色と `font-family`）を `run.md` に書き、`reader-translate-<display>-*.png`（訳したリーダー、各背景の吹き出し、バーで OFF、ツールバーで ON）を目で確かめる。1 回 2〜4 分（0.8B）。
+   吹き出しの設定に関わる変更のときは、`replace`（基準ページ）を `$EVID/no-bubble` と `--no-bubble` でも実行する。exit 0 で `checks` がすべて true。`reader-translate-replace-3-bubble-black.png`（リーダーの中）と `-5b-page-bubble-shadow.png`（閉じた後のページ）で吹き出しが出ていないことを目で確かめる。
 7b. 表・定義リスト・図のキャプション（Feature Map「表・定義リスト・図のキャプション」。手順 8 より前に）:
    `node scripts/verify-tables.ts replace $EVID --server=http://127.0.0.1:18080` と
    `node scripts/verify-tables.ts bilingual $EVID --server=http://127.0.0.1:18080`
@@ -101,6 +103,7 @@ description: browser-translator（Chrome MV3 拡張。翻訳エンジンは内�
 - `scripts/verify-draftjs.ts <replace|bilingual> <evidenceDir> --server=<url>`: `test/fixtures/draftjs-article.html`（Draft.js の記事と入力欄）を Node の `http` で 127.0.0.1 の空いたポートから配り（終了時に閉じる）、設定画面で URL と表示方法を保存して `triggerAction` でオンにし、送信が止まるまで待つ。各 Draft.js のブロック・外側の `data-block` の要素・`contenteditable` の `<p>` の前後の文字・目印・差し込み・⚠・リンクと、service worker の送信の原文（`recordWorkerRequests`。送る形は `src/text.ts` の `toTagged`・`toPlain` で作って照合）を記録し、オフで `body` が戻ることを見る。`draftjs-<display>.json` とスクリーンショットを保存する。
 - `scripts/verify-builtin.ts <evidenceDir> [--only=device|--only=close]`: 内蔵エンジン（手順 2a）。`--only=device` はモデルの取得の後に装置の段だけ、`--only=close` は閉じる段だけ（`Target.getTargets` の `offscreen.html` の target の有無を見て、実時間で 5 分強待つ）。
 - `verify-translate.ts`・`verify-react.ts`・`verify-reader-translate.ts`（`replace`/`bilingual`）は `--builtin`（設定画面で「内蔵」を選んで保存）、`--profile=<dir>`（そのプロファイルを使い、消さない）、`--net-log=<file>` を受け付ける。`verify-translate.ts` は `--builtin` と一緒に `--device=<cpu|webgpu>` も受け付け、その装置も保存し、offscreen document のコンソールで読み込みが 1 回・その装置だったことを `checks.deviceLoaded` で照合する（コンソールは `<mode>-offscreen-console.json`）。`verify-builtin.ts` が呼ぶ。内蔵では送信を `recordBuiltinRequests` で記録し、`allRequestsToServer` は「service worker から外へ送信がなく、すべて offscreen document へのメッセージ」を意味する。内蔵は遅いので、訳し終わりの判定の静かな時間を 15 秒にしている。
+- `verify-translate.ts translate`（`--server` のとき）と `verify-reader-translate.ts replace` は `--no-bubble` を受け付ける。設定画面で吹き出しのチェックを外して保存し（`applyOptions` の `bubble`。開いた時点のチェックは結果の `bubbleAtOpen`）、吹き出しが出ることの check の代わりに、訳した段落にマウスを乗せても出ないことを見る。
 - `scripts/verify-connection.ts`: Work Item 1 の接続確認（service worker から `/v1/models` と `/v1/completions`）。
 
 `Extensions.triggerAction` は CDP からの発火で、画面上のボタンを物理的に押すわけではない。実際のボタンのクリックは、ヘッドありの Chrome で人が少なくとも 1 回確かめる（Feature Map の注意を参照）。
